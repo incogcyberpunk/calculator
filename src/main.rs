@@ -3,10 +3,18 @@ use std::time::Instant;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
+mod engine;
+
 const APP_ID: &str = "dev.incog.calculator";
 
 fn main() -> glib::ExitCode {
     let started = Instant::now();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Command-line evaluation never touches GTK, so it is instant.
+    if let Some(i) = args.iter().position(|a| a == "--eval") {
+        return cli_eval(&args, i);
+    }
 
     // The software renderer starts faster and uses about half the memory of
     // the GL renderer for a small window (measured in nepali-patro). Respect a
@@ -15,7 +23,7 @@ fn main() -> glib::ExitCode {
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
 
-    let measure = std::env::args().any(|a| a == "--measure");
+    let measure = args.iter().any(|a| a == "--measure");
 
     let flags = if measure {
         gio::ApplicationFlags::NON_UNIQUE
@@ -92,4 +100,41 @@ fn rss_mb() -> String {
         })
         .map(|kb| format!("{:.1}", kb / 1024.0))
         .unwrap_or_else(|| "?".into())
+}
+
+/// `calculator --eval "EXPR" [--angle deg|rad]`: print the result, or the
+/// error message on stderr with exit status 1.
+fn cli_eval(args: &[String], at: usize) -> glib::ExitCode {
+    use engine::{Angle, Ctx, Dialect, Value, format};
+
+    let Some(expr) = args.get(at + 1) else {
+        eprintln!("calculator: --eval needs an expression");
+        return glib::ExitCode::from(2);
+    };
+    let mut ctx = Ctx::default();
+    if let Some(i) = args.iter().position(|a| a == "--angle") {
+        ctx.angle = match args.get(i + 1).map(String::as_str) {
+            Some("deg") => Angle::Deg,
+            Some("rad") => Angle::Rad,
+            _ => {
+                eprintln!("calculator: --angle takes deg or rad");
+                return glib::ExitCode::from(2);
+            }
+        };
+    }
+    match engine::evaluate(expr, Dialect::Scientific, &ctx) {
+        Ok(Value::Real(n)) => {
+            println!("{}", format::display(n));
+            glib::ExitCode::SUCCESS
+        }
+        Ok(Value::Int(v)) => {
+            println!("{v}");
+            glib::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let msg = e.message();
+            eprintln!("calculator: {}", if msg.is_empty() { "nothing to evaluate".into() } else { msg });
+            glib::ExitCode::FAILURE
+        }
+    }
 }

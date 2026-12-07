@@ -8,6 +8,7 @@ description = "A small, fast scientific and programmer calculator for Linux, in 
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
 
 [profile.release]
 lto = "fat"
