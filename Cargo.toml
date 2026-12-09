@@ -27,6 +27,9 @@ glib = "0.22"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
 
+[dev-dependencies]
+tempfile = "3"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

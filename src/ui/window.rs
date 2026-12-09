@@ -12,6 +12,7 @@ use super::keypad::{self, Action, Key};
 use super::result_view::{Kind, ResultView};
 use crate::engine::{Angle, Value};
 use crate::session::{Commit, Entry, Session, Show};
+use crate::store::history;
 
 pub struct Ui {
     pub window: gtk::ApplicationWindow,
@@ -34,6 +35,13 @@ pub struct Ui {
     /// whatever you were typing when the window appeared.
     pub locked: Cell<bool>,
     toast_timer: RefCell<Option<glib::SourceId>>,
+    /// Whether history and settings are read from and written to disk.
+    persist: bool,
+    save_timer: RefCell<Option<glib::SourceId>>,
+    /// A failed save is reported once, not on every calculation.
+    save_failed: Cell<bool>,
+    /// This Ui, for timers started from `&self` methods.
+    me: RefCell<std::rc::Weak<Ui>>,
 }
 
 fn now() -> i64 {
@@ -41,7 +49,7 @@ fn now() -> i64 {
 }
 
 impl Ui {
-    pub fn new(app: &gtk::Application, session: Session) -> Rc<Ui> {
+    pub fn new(app: &gtk::Application, session: Session, persist: bool) -> Rc<Ui> {
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title("Calculator")
@@ -161,7 +169,12 @@ impl Ui {
             allow_continue: Cell::new(true),
             locked: Cell::new(false),
             toast_timer: RefCell::new(None),
+            persist,
+            save_timer: RefCell::new(None),
+            save_failed: Cell::new(false),
+            me: RefCell::new(std::rc::Weak::new()),
         });
+        ui.me.replace(Rc::downgrade(&ui));
 
         let weak = Rc::downgrade(&ui);
         let on: keypad::OnAction = Rc::new(move |a| {
@@ -406,6 +419,7 @@ impl Ui {
                     self.text.announce(&format!("equals {}", e.display), gtk::AccessibleAnnouncementPriority::Medium);
                 }
                 self.sync_tape_len();
+                self.schedule_save();
             }
             Commit::Failed(e) => {
                 self.refresh();
@@ -536,6 +550,43 @@ impl Ui {
 }
 
 impl Ui {
-    /// Write history and settings to disk. Called before the process exits.
-    pub fn save(&self) {}
+    /// Save a moment after the last calculation, so a burst of them is one
+    /// write and a crash loses at most that moment.
+    fn schedule_save(&self) {
+        if !self.persist || self.save_timer.borrow().is_some() {
+            return;
+        }
+        let weak = self.me.borrow().clone();
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.save_timer.take();
+                ui.save();
+            }
+        });
+        self.save_timer.replace(Some(id));
+    }
+
+    /// Write the history if it changed. Called after calculations, when the
+    /// window hides, and before the process exits.
+    pub fn save(&self) {
+        if let Some(id) = self.save_timer.take() {
+            id.remove();
+        }
+        if !self.persist || !self.session.borrow().history_dirty {
+            return;
+        }
+        let Some(path) = history::path() else { return };
+        let result = history::save(&path, &self.session.borrow().history);
+        match result {
+            Ok(()) => {
+                self.session.borrow_mut().history_dirty = false;
+                self.save_failed.set(false);
+            }
+            Err(e) => {
+                if !self.save_failed.replace(true) {
+                    eprintln!("calculator: cannot save history to {}: {e}; keeping it in memory", path.display());
+                }
+            }
+        }
+    }
 }

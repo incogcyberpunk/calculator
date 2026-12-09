@@ -12,12 +12,61 @@ use gtk::{gio, glib};
 use super::window::Ui;
 use crate::lifecycle::{self, Lifecycle, Timer};
 use crate::session::Session;
+use crate::store::history;
+
+/// SIGTERM, SIGINT and SIGHUP delivered on the main loop, through GLib's
+/// `g_unix_signal_add_full`, which the Rust bindings do not wrap.
+mod signals {
+    use std::cell::RefCell;
+    use std::os::raw::{c_int, c_uint};
+
+    use gtk::glib::ffi::{GDestroyNotify, GSourceFunc, gboolean, gpointer};
+
+    unsafe extern "C" {
+        fn g_unix_signal_add_full(
+            priority: c_int,
+            signum: c_int,
+            handler: GSourceFunc,
+            user_data: gpointer,
+            notify: GDestroyNotify,
+        ) -> c_uint;
+    }
+
+    const SIGHUP: c_int = 1;
+    const SIGINT: c_int = 2;
+    const SIGTERM: c_int = 15;
+
+    thread_local! {
+        static HANDLER: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    unsafe extern "C" fn dispatch(_: gpointer) -> gboolean {
+        HANDLER.with_borrow(|h| {
+            if let Some(h) = h {
+                h();
+            }
+        });
+        1 // keep the source; quitting ends the loop anyway
+    }
+
+    /// Run `f` on the main loop when the process is asked to terminate.
+    pub fn on_terminate(f: impl Fn() + 'static) {
+        HANDLER.with_borrow_mut(|h| *h = Some(Box::new(f)));
+        for sig in [SIGTERM, SIGINT, SIGHUP] {
+            // SAFETY: `dispatch` matches GSourceFunc and ignores its data.
+            unsafe { g_unix_signal_add_full(0, sig, Some(dispatch), std::ptr::null_mut(), None) };
+        }
+    }
+}
 
 pub struct Shell {
     app: gtk::Application,
     ui: RefCell<Option<Rc<Ui>>>,
     life: RefCell<Lifecycle>,
     timer: RefCell<Option<glib::SourceId>>,
+    /// False for screenshot and measurement runs, which must not read or
+    /// write your history and settings.
+    persist: bool,
 }
 
 fn now_secs() -> u64 {
@@ -25,12 +74,21 @@ fn now_secs() -> u64 {
 }
 
 impl Shell {
-    pub fn new(app: &gtk::Application) -> Rc<Shell> {
+    pub fn new(app: &gtk::Application, persist: bool) -> Rc<Shell> {
         let shell = Rc::new(Shell {
             app: app.clone(),
             ui: RefCell::new(None),
             life: RefCell::new(Lifecycle::new(lifecycle::idle_from_env())),
             timer: RefCell::new(None),
+            persist,
+        });
+
+        // Logging out or `kill` sends SIGTERM; save before going.
+        let weak = Rc::downgrade(&shell);
+        signals::on_terminate(move || {
+            if let Some(s) = weak.upgrade() {
+                s.quit();
+            }
         });
 
         // Ctrl+Q really quits; closing the window only hides it.
@@ -56,7 +114,7 @@ impl Shell {
         if let Some(ui) = self.ui() {
             return ui;
         }
-        let ui = Ui::new(&self.app, Session::default());
+        let ui = Ui::new(&self.app, self.load_session(), self.persist);
         let weak = Rc::downgrade(self);
         ui.window.connect_close_request(move |w| {
             w.set_visible(false);
@@ -69,6 +127,20 @@ impl Shell {
         ui
     }
 
+    fn load_session(&self) -> Session {
+        let mut session = Session::default();
+        if !self.persist {
+            return session;
+        }
+        if let Some(path) = history::path() {
+            match history::load(&path, session.history_limit) {
+                Ok(entries) => session.set_history(entries),
+                Err(e) => eprintln!("calculator: cannot read {}: {e}; starting with an empty history", path.display()),
+            }
+        }
+        session
+    }
+
     /// Show the window, building it on first use.
     pub fn present(self: &Rc<Self>) -> Rc<Ui> {
         let ui = self.ensure_ui();
@@ -79,6 +151,9 @@ impl Shell {
     }
 
     fn on_hidden(self: &Rc<Self>) {
+        if let Some(ui) = self.ui() {
+            ui.save();
+        }
         let t = self.life.borrow_mut().hidden(now_secs());
         self.apply(t);
     }

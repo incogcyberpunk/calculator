@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# End-to-end check of saved history, using a throwaway XDG_STATE_HOME so your
+# real history is untouched:
+#   1. calculations typed into the window are written to the history file,
+#   2. they come back after Ctrl+Q and a fresh start,
+#   3. SIGTERM (logout, `kill`) saves too.
+# Leaves a screenshot of the reloaded tape in target/history-check.png.
+#
+# Needs Hyprland (hyprctl), wtype and grim. Keys are sent only after hyprctl
+# confirms the calculator has keyboard focus.
+set -euo pipefail
+
+bin=${1:-"$(dirname "$0")/../target/release/calculator"}
+class=dev.incog.calculator
+state=$(mktemp -d)
+export XDG_STATE_HOME=$state
+file=$state/calculator/history
+
+focused() { hyprctl activewindow -j | grep -q "\"class\": \"$class\""; }
+wait_focus() {
+    for _ in $(seq 40); do focused && return 0; sleep 0.1; done
+    echo "calculator never got focus; not sending keys" >&2
+    exit 1
+}
+# One wtype call per line: each call uploads a fresh keymap, and the key right
+# after an upload is sometimes dropped, so the delay gives it time to settle.
+type_line() { wait_focus; wtype -d 12 "$1" -k Return; sleep 0.2; }
+start() { "$bin" 2>>"$state/stderr" & pid=$!; sleep 0.8; wait_focus; }
+stopped() { for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
+
+if pgrep -x calculator-app >/dev/null; then
+    echo "a calculator is already running; quit it first (Ctrl+Q)" >&2
+    exit 1
+fi
+trap 'kill $pid 2>/dev/null || true; rm -rf "$state"' EXIT
+
+echo "type three calculations, then Ctrl+Q:"
+start
+type_line "12*7"
+type_line "2^10"
+type_line "0.1+0.2"
+wait_focus
+wtype -M ctrl -k q -m ctrl
+stopped || { echo "  FAIL: Ctrl+Q did not quit"; exit 1; }
+grep -v '^#' "$file" | cut -f2- | sed 's/^/  /'
+[[ $(grep -vc '^#' "$file") == 3 ]] || { echo "  FAIL: expected 3 entries"; exit 1; }
+
+echo "start again; the tape is back:"
+start
+read -r x y w h < <(hyprctl clients -j | python3 -c '
+import json, sys
+for c in json.load(sys.stdin):
+    if c["class"] == sys.argv[1]:
+        print(*c["at"], *c["size"])
+        break
+' "$class")
+sleep 0.3
+grim -g "$x,$y ${w}x$h" "$(dirname "$0")/../target/history-check.png" && echo "  screenshot: target/history-check.png"
+
+echo "one more calculation, then SIGTERM:"
+type_line "sin(30)"
+kill -TERM "$pid"
+stopped || { echo "  FAIL: SIGTERM did not stop it"; exit 1; }
+grep -v '^#' "$file" | tail -1 | cut -f2- | sed 's/^/  /'
+[[ $(grep -vc '^#' "$file") == 4 ]] || { echo "  FAIL: expected 4 entries"; exit 1; }
+echo "ok"

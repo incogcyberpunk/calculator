@@ -36,6 +36,8 @@ pub struct Entry {
     /// Unix seconds.
     pub time: i64,
     pub mode: Mode,
+    /// The input base in programmer mode; decimal in scientific mode.
+    pub base: Base,
     /// The expression as committed, parentheses closed.
     pub expr: String,
     /// The result for reading.
@@ -363,6 +365,7 @@ impl Session {
         let entry = Entry {
             time: now,
             mode: self.mode,
+            base: if self.mode == Mode::Programmer { self.base } else { Base::Dec },
             expr,
             display: self.display(&v),
             raw: self.raw(&v),
@@ -395,6 +398,31 @@ impl Session {
         self.history.push(entry);
         self.trim_history();
         self.history_dirty = true;
+    }
+
+    /// Replace the history, as loaded from disk.
+    pub fn set_history(&mut self, entries: Vec<Entry>) {
+        self.history = entries;
+        self.trim_history();
+        self.recall = None;
+    }
+
+    /// Forget every entry. Returns how many there were.
+    pub fn clear_history(&mut self) -> usize {
+        let n = self.history.len();
+        self.history.clear();
+        self.recall = None;
+        self.history_dirty = true;
+        n
+    }
+
+    pub fn set_history_limit(&mut self, limit: usize) {
+        self.history_limit = limit;
+        let before = self.history.len();
+        self.trim_history();
+        if self.history.len() != before {
+            self.history_dirty = true;
+        }
     }
 
     pub fn trim_history(&mut self) {

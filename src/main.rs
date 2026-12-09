@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use calculator::{APP_ID, T0_ENV, cli, engine, lifecycle, session};
+use calculator::{APP_ID, T0_ENV, cli, engine, lifecycle, session, store};
 
 mod ui;
 
@@ -52,9 +52,10 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| ui::load_css());
 
     let shell: Rc<std::cell::OnceCell<Rc<ui::app::Shell>>> = Rc::default();
+    let persist = !measure && screenshot.is_none();
     let get = {
         let shell = shell.clone();
-        move |app: &gtk::Application| shell.get_or_init(|| ui::app::Shell::new(app)).clone()
+        move |app: &gtk::Application| shell.get_or_init(|| ui::app::Shell::new(app, persist)).clone()
     };
 
     let g = get.clone();

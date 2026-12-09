@@ -6,6 +6,7 @@ pub mod cli;
 pub mod engine;
 pub mod lifecycle;
 pub mod session;
+pub mod store;
 
 /// The application ID: D-Bus name, desktop file name and Wayland app ID.
 pub const APP_ID: &str = "dev.incog.calculator";
