@@ -10,6 +10,8 @@ use gtk::{glib, graphene};
 
 use super::keypad::Action;
 use super::window::Ui;
+use crate::engine::{Base, Word};
+use crate::session::Mode;
 
 /// A step changes the UI and returns what to capture under `name`: a widget
 /// with its own surface, such as a popover, or `None` for the window.
@@ -134,6 +136,65 @@ pub fn default_steps() -> Vec<Step> {
                     b.emit_clicked();
                 }
                 ui.menu.popdown();
+                None
+            }),
+        ),
+        (
+            "13-prog-hex",
+            Box::new(|ui| {
+                ui.action(Action::Clear);
+                ui.set_mode(Mode::Programmer);
+                ui.set_base(Base::Hex);
+                typed(ui, "FF");
+                None
+            }),
+        ),
+        (
+            "14-prog-result",
+            Box::new(|ui| {
+                ui.action(Action::Insert(" AND "));
+                typed(ui, "3C");
+                ui.commit();
+                typed(ui, "DEAD");
+                ui.action(Action::Insert("<<"));
+                typed(ui, "10");
+                ui.commit();
+                None
+            }),
+        ),
+        (
+            "15-prog-bits",
+            Box::new(|ui| {
+                ui.bits_button.set_active(true);
+                None
+            }),
+        ),
+        (
+            "16-prog-bin-8bit",
+            Box::new(|ui| {
+                ui.bits_button.set_active(false);
+                ui.set_word(Word { bits: 8, signed: true });
+                ui.set_base(Base::Bin);
+                typed(ui, "1010");
+                None
+            }),
+        ),
+        (
+            "17-word",
+            Box::new(|ui| {
+                ui.word_button.popup();
+                ui.word_button.popover().map(|p| p.upcast())
+            }),
+        ),
+        (
+            "18-back-to-sci",
+            Box::new(|ui| {
+                ui.word_button.popdown();
+                ui.set_word(Word::default());
+                ui.set_base(Base::Dec);
+                ui.action(Action::Clear);
+                typed(ui, "7");
+                ui.set_mode(Mode::Scientific);
                 None
             }),
         ),

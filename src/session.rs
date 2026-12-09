@@ -58,6 +58,16 @@ pub enum Show {
     Error(CalcError),
 }
 
+/// How a value fared moving into programmer mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit {
+    Exact,
+    /// The fraction was cut off.
+    Truncated,
+    /// The integer did not fit the word and wrapped around.
+    Wrapped,
+}
+
 /// What happened on Enter.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Commit {
@@ -166,6 +176,9 @@ const FUNCTIONS: &[&str] = &[
     "sin", "cos", "tan", "exp", "abs", "log", "ln",
 ];
 
+/// Word operators the keypad inserts with spaces; `⌫` deletes each whole.
+const WORDS: &[&str] = &[" AND ", " XOR ", " OR ", " mod ", "NOT ", "ans"];
+
 impl Session {
     pub fn dialect(&self) -> Dialect {
         match self.mode {
@@ -232,9 +245,9 @@ impl Session {
         let cleaned = clean_insert(inserted);
         if self.fresh && current.is_empty() && continues_result(&cleaned) {
             if let Show::Result(v) = &self.show {
-                let raw = self.raw(v);
-                self.ctx.carry = Some((raw.clone(), v.clone()));
-                return format!("{raw}{cleaned}");
+                let text = self.insert_text(v);
+                self.ctx.carry = Some((text.clone(), v.clone()));
+                return format!("{text}{cleaned}");
             }
         }
         cleaned
@@ -259,6 +272,8 @@ impl Session {
             if let Some(f) = FUNCTIONS.iter().find(|f| head.ends_with(*f)) {
                 start = cursor - 1 - char_len(f);
             }
+        } else if let Some(w) = WORDS.iter().find(|w| before.ends_with(*w)) {
+            start = cursor - char_len(w);
         }
         let mut s = text.to_string();
         s.replace_range(byte_at(text, start)..byte_at(text, cursor), "");
@@ -269,8 +284,11 @@ impl Session {
     pub fn toggle_sign(&mut self, text: &str, cursor: usize) -> (String, usize) {
         if text.is_empty() {
             if let (true, Show::Result(v)) = (self.fresh, &self.show) {
-                let raw = self.raw(v);
-                let s = if let Some(pos) = raw.strip_prefix('-') { pos.to_string() } else { format!("−{raw}") };
+                let t = self.insert_text(v);
+                let s = match t.strip_prefix('−') {
+                    Some(pos) => pos.to_string(),
+                    None => format!("−{t}"),
+                };
                 return (s.clone(), char_len(&s));
             }
             return ("−".into(), 1);
@@ -477,6 +495,132 @@ impl Session {
             *v &= prog::mask(word.bits);
         }
         self.reevaluate();
+    }
+
+    /// Switch between scientific and programmer mode. The value on screen
+    /// comes along as the new result, so an operator continues from it; a
+    /// half-typed expression does not survive the change of rules. Returns a
+    /// notice when the value had to change to fit.
+    pub fn set_mode(&mut self, mode: Mode) -> Option<String> {
+        if mode == self.mode {
+            return None;
+        }
+        let value = self.current_value().cloned();
+        self.mode = mode;
+        self.repeat = None;
+        self.recall = None;
+        self.ctx.carry = None;
+        self.input.clear();
+        self.ctx.ans = self.ctx.ans.take().map(|v| self.convert(v).0);
+        match value {
+            Some(v) => {
+                let before = self.display(&v);
+                let (v, fit) = self.convert(v);
+                let notice = match fit {
+                    Fit::Exact => None,
+                    Fit::Truncated => Some(format!("Fraction dropped: {before} → {}", self.display(&v))),
+                    Fit::Wrapped => Some(format!("Wrapped to {} bits: {}", self.ctx.word.bits, self.display(&v))),
+                };
+                self.show = Show::Result(v);
+                self.fresh = true;
+                notice
+            }
+            None => {
+                self.show = Show::Idle;
+                self.fresh = false;
+                None
+            }
+        }
+    }
+
+    /// A value carried into the current mode, and whether it had to change.
+    fn convert(&self, v: Value) -> (Value, Fit) {
+        let w = self.ctx.word;
+        match (self.mode, v) {
+            (Mode::Programmer, Value::Real(n)) => {
+                let (bits, _) = prog::from_real(n, w);
+                let x = n.to_f64();
+                let fit = match n.as_integer() {
+                    Some(i) if i == prog::signed_value(bits, w) => Fit::Exact,
+                    Some(_) => Fit::Wrapped,
+                    None if x.is_finite() && x.abs() < 1.7e38 => Fit::Truncated,
+                    None => Fit::Wrapped,
+                };
+                (Value::Int(bits), fit)
+            }
+            (Mode::Scientific, Value::Int(bits)) => {
+                let i = prog::signed_value(bits, w);
+                (Value::Real(crate::engine::Num::Dec(rust_decimal::Decimal::from_i128_with_scale(i, 0))), Fit::Exact)
+            }
+            (_, v) => (v, Fit::Exact),
+        }
+    }
+
+    /// Switch the programmer base. Digits already typed would mean something
+    /// else in the new base, so the input becomes the current value written
+    /// in it. Returns the new input text when it changed.
+    pub fn set_base(&mut self, base: Base) -> Option<String> {
+        if base == self.base {
+            return None;
+        }
+        let value = self.current_value().cloned();
+        self.base = base;
+        self.ctx.carry = None;
+        self.recall = None;
+        if self.input.trim().is_empty() {
+            return None;
+        }
+        match value {
+            Some(v) => {
+                self.input = self.insert_text(&v);
+                self.show = Show::Preview(v);
+            }
+            None => {
+                self.input.clear();
+                self.show = Show::Idle;
+            }
+        }
+        Some(self.input.clone())
+    }
+
+    /// The programmer value on screen, or 0.
+    pub fn int_value(&self) -> u64 {
+        match self.current_value() {
+            Some(Value::Int(v)) => *v,
+            _ => 0,
+        }
+    }
+
+    /// Flip bit `i` of the value on screen. Returns the new input text.
+    pub fn toggle_bit(&mut self, i: u32) -> Option<String> {
+        if self.mode != Mode::Programmer || i >= self.ctx.word.bits {
+            return None;
+        }
+        let v = Value::Int((self.int_value() ^ (1u64 << i)) & prog::mask(self.ctx.word.bits));
+        let text = self.insert_text(&v);
+        self.set_input(&text);
+        Some(text)
+    }
+
+    /// A value as typed into the input: true minus sign, no grouping.
+    pub fn insert_text(&self, v: &Value) -> String {
+        self.raw(v).replace('-', "−")
+    }
+
+    /// The text to insert for a tape entry, converted when it was computed in
+    /// another mode or base.
+    pub fn insertable(&self, e: &Entry) -> Option<String> {
+        let same = e.mode == self.mode && (self.mode == Mode::Scientific || e.base == self.base);
+        if same {
+            return Some(e.raw.replace('-', "−"));
+        }
+        let dialect = match e.mode {
+            Mode::Scientific => Dialect::Scientific,
+            Mode::Programmer => Dialect::Programmer(e.base),
+        };
+        let ctx = Ctx { word: self.ctx.word, ..Ctx::default() };
+        let v = engine::evaluate(&e.raw, dialect, &ctx).ok()?;
+        Some(self.insert_text(&self.convert(v).0))
     }
 
     /// Recompute the preview after a setting changed.
@@ -729,6 +873,132 @@ mod tests {
         assert_eq!(s.history[0].expr, "2");
         assert_eq!(s.history[1].expr, "sin(30)");
         assert!(s.history_dirty);
+    }
+
+    fn prog_session(base: Base) -> Session {
+        let mut s = Session::default();
+        s.set_mode(Mode::Programmer);
+        s.set_base(base);
+        s
+    }
+
+    #[test]
+    fn switching_to_programmer_truncates_with_a_notice() {
+        let mut s = Session::default();
+        typed(&mut s, "3.7");
+        s.commit(1);
+        let notice = s.set_mode(Mode::Programmer);
+        assert_eq!(notice.as_deref(), Some("Fraction dropped: 3.7 → 3"));
+        assert_eq!(s.show, Show::Result(Value::Int(3)));
+        assert!(s.is_fresh());
+        // An operator continues from it in the new mode.
+        typed(&mut s, "+1");
+        assert_eq!(s.input, "3+1");
+        assert_eq!(s.show, Show::Preview(Value::Int(4)));
+    }
+
+    #[test]
+    fn switching_wraps_out_of_range_with_a_notice() {
+        let mut s = Session::default();
+        s.ctx.word = Word { bits: 8, signed: false };
+        typed(&mut s, "300");
+        let notice = s.set_mode(Mode::Programmer);
+        assert_eq!(notice.as_deref(), Some("Wrapped to 8 bits: 44"));
+        assert_eq!(s.show, Show::Result(Value::Int(44)));
+    }
+
+    #[test]
+    fn exact_integers_switch_silently_both_ways() {
+        let mut s = Session::default();
+        typed(&mut s, "−42");
+        assert_eq!(s.set_mode(Mode::Programmer), None);
+        assert_eq!(s.show, Show::Result(Value::Int(-42i64 as u64)));
+        assert_eq!(s.set_mode(Mode::Scientific), None);
+        assert_eq!(s.show, Show::Result(real(-42)));
+        // Nothing on screen: nothing to carry.
+        let mut s = Session::default();
+        assert_eq!(s.set_mode(Mode::Programmer), None);
+        assert_eq!(s.show, Show::Idle);
+    }
+
+    #[test]
+    fn half_typed_input_does_not_survive_a_mode_switch() {
+        let mut s = Session::default();
+        typed(&mut s, "sin(");
+        s.set_mode(Mode::Programmer);
+        assert_eq!(s.input, "");
+        assert_eq!(s.show, Show::Idle);
+    }
+
+    #[test]
+    fn hex_typing_and_base_change() {
+        let mut s = prog_session(Base::Hex);
+        typed(&mut s, "FF");
+        assert_eq!(s.show, Show::Preview(Value::Int(255)));
+        assert_eq!(s.set_base(Base::Dec).as_deref(), Some("255"));
+        assert_eq!(s.show, Show::Preview(Value::Int(255)));
+        assert_eq!(s.set_base(Base::Bin).as_deref(), Some("11111111"));
+        assert_eq!(s.set_base(Base::Oct).as_deref(), Some("377"));
+        // A result on screen just shows in the new base; no input to rewrite.
+        s.commit(1);
+        assert_eq!(s.set_base(Base::Hex), None);
+        assert_eq!(s.display(&Value::Int(255)), "FF");
+    }
+
+    #[test]
+    fn programmer_word_operators() {
+        let mut s = prog_session(Base::Hex);
+        typed(&mut s, "FF");
+        typed(&mut s, " AND ");
+        typed(&mut s, "0F");
+        assert_eq!(s.show, Show::Preview(Value::Int(0x0F)));
+        s.commit(1);
+        assert_eq!(s.history.last().unwrap().expr, "FF AND 0F");
+        assert_eq!(s.history.last().unwrap().base, Base::Hex);
+        assert_eq!(s.history.last().unwrap().display, "F");
+        assert_eq!(Session::backspace("FF AND ", 7, None), ("FF".into(), 2));
+        assert_eq!(Session::backspace("NOT ", 4, None), ("".into(), 0));
+        assert_eq!(Session::backspace("7 mod ", 6, None), ("7".into(), 1));
+    }
+
+    #[test]
+    fn bit_toggling() {
+        let mut s = prog_session(Base::Hex);
+        assert_eq!(s.toggle_bit(4).as_deref(), Some("10"));
+        assert_eq!(s.show, Show::Preview(Value::Int(16)));
+        assert_eq!(s.toggle_bit(0).as_deref(), Some("11"));
+        assert_eq!(s.toggle_bit(4).as_deref(), Some("1"));
+        s.set_word(Word { bits: 8, signed: true });
+        assert_eq!(s.toggle_bit(8), None);
+        assert_eq!(s.toggle_bit(7).as_deref(), Some("81"));
+        // Signed 8-bit: 0x81 is −127 in decimal.
+        assert_eq!(s.set_base(Base::Dec).as_deref(), Some("−127"));
+        // Not in scientific mode.
+        let mut s = Session::default();
+        assert_eq!(s.toggle_bit(0), None);
+    }
+
+    #[test]
+    fn tape_entries_convert_between_modes() {
+        let mut s = prog_session(Base::Hex);
+        typed(&mut s, "FF");
+        s.commit(1);
+        let hex = s.history.last().unwrap().clone();
+        assert_eq!(s.insertable(&hex).as_deref(), Some("FF"));
+        s.set_base(Base::Dec);
+        assert_eq!(s.insertable(&hex).as_deref(), Some("255"));
+        s.set_mode(Mode::Scientific);
+        assert_eq!(s.insertable(&hex).as_deref(), Some("255"));
+        typed(&mut s, "1/4");
+        s.commit(2);
+        let quarter = s.history.last().unwrap().clone();
+        assert_eq!(s.insertable(&quarter).as_deref(), Some("0.25"));
+        s.set_mode(Mode::Programmer);
+        assert_eq!(s.insertable(&quarter).as_deref(), Some("0"));
+        typed(&mut s, "−5");
+        s.commit(3);
+        s.set_mode(Mode::Scientific);
+        assert_eq!(s.insertable(s.history.last().unwrap()).as_deref(), Some("−5"));
     }
 
     #[test]

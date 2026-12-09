@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod keypad;
+pub mod programmer;
 pub mod result_view;
 pub mod screenshot;
 pub mod settings;

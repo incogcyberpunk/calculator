@@ -9,9 +9,10 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 
 use super::keypad::{self, Action, Key};
+use super::programmer::Panel;
 use super::result_view::{Kind, ResultView};
-use crate::engine::{Angle, Value};
-use crate::session::{Commit, Entry, Session, Show};
+use crate::engine::{Angle, Base, Value, Word};
+use crate::session::{Commit, Entry, Mode, Session, Show};
 use crate::store::history;
 use crate::store::settings::{self, Settings, State};
 
@@ -32,6 +33,19 @@ pub struct Ui {
     pub tape_scroll: gtk::ScrolledWindow,
     pub angle: gtk::Button,
     pub menu: gtk::MenuButton,
+    sci_button: gtk::ToggleButton,
+    prog_button: gtk::ToggleButton,
+    /// Programmer word size and signedness, as a pill like `i64`.
+    pub word_button: gtk::MenuButton,
+    /// Programmer mode: show the value as bits instead of in four bases.
+    pub bits_button: gtk::ToggleButton,
+    /// The two function blocks; the programmer one is built on first use.
+    fn_stack: gtk::Stack,
+    prog_keys: RefCell<Vec<Key>>,
+    panel: RefCell<Option<Panel>>,
+    panel_revealer: gtk::Revealer,
+    /// Set while the program moves toggles itself, so their handlers stay quiet.
+    syncing: Cell<bool>,
     pub toast: gtk::Label,
     pub settings: RefCell<Settings>,
     /// The state as last written, to skip writing it when nothing changed.
@@ -84,7 +98,7 @@ impl Ui {
         let prog = gtk::ToggleButton::with_label("Programmer");
         prog.set_group(Some(&sci));
         sci.set_active(true);
-        prog.set_sensitive(false);
+        sci.set_tooltip_text(Some("Scientific mode  Ctrl+M"));
         prog.set_tooltip_text(Some("Programmer mode  Ctrl+M"));
         for b in [&sci, &prog] {
             b.set_focus_on_click(false);
@@ -98,6 +112,17 @@ impl Ui {
         angle.add_css_class("pill");
         angle.set_focus_on_click(false);
         header.append(&angle);
+        let word_button = gtk::MenuButton::new();
+        word_button.add_css_class("pill");
+        word_button.set_focus_on_click(false);
+        word_button.set_visible(false);
+        header.append(&word_button);
+        let bits_button = gtk::ToggleButton::with_label("Bits");
+        bits_button.add_css_class("pill");
+        bits_button.set_focus_on_click(false);
+        bits_button.set_tooltip_text(Some("Show the bits  Ctrl+B"));
+        bits_button.set_visible(false);
+        header.append(&bits_button);
         let menu = gtk::MenuButton::new();
         menu.set_icon_name("open-menu-symbolic");
         menu.add_css_class("flat-icon");
@@ -141,10 +166,15 @@ impl Ui {
         let result = ResultView::default();
         result.set(Kind::Idle, "0");
 
+        let panel_revealer = gtk::Revealer::new();
+        panel_revealer.set_transition_type(gtk::RevealerTransitionType::SlideUp);
+        panel_revealer.set_transition_duration(220);
+
         let display = gtk::Box::new(gtk::Orientation::Vertical, 0);
         display.add_css_class("display");
         display.set_vexpand(true);
         display.append(&tape_overlay);
+        display.append(&panel_revealer);
         display.append(&text);
         display.append(&result);
 
@@ -164,6 +194,10 @@ impl Ui {
         grid.set_column_homogeneous(true);
         grid.set_row_spacing(6);
         grid.set_column_spacing(6);
+        let fn_stack = gtk::Stack::new();
+        fn_stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
+        fn_stack.set_transition_duration(220);
+        grid.attach(&fn_stack, 0, 0, 3, 5);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&overlay);
@@ -179,6 +213,15 @@ impl Ui {
             tape_scroll,
             angle,
             menu,
+            sci_button: sci,
+            prog_button: prog,
+            word_button,
+            bits_button,
+            fn_stack,
+            prog_keys: RefCell::new(Vec::new()),
+            panel: RefCell::new(None),
+            panel_revealer,
+            syncing: Cell::new(false),
             toast,
             settings: RefCell::new(settings),
             saved_state: RefCell::new(state),
@@ -202,19 +245,17 @@ impl Ui {
                 ui.action(a);
             }
         });
-        let mut keys = keypad::build(&grid, &keypad::SCI_FUNCTIONS, 3, 0, ui.second.clone(), on.clone());
-        keys.extend(keypad::build(&grid, &keypad::NUMBERS, 4, 3, ui.second.clone(), on));
-        // A quiet gutter between the function block and the number block.
-        for k in keys.iter().filter(|k| k.def.class == "fn") {
-            k.button.add_css_class("block-fn");
-        }
+        let sci_grid = block_grid();
+        let mut keys = keypad::build(&sci_grid, &keypad::SCI_FUNCTIONS, 3, 0, on.clone());
+        ui.fn_stack.add_named(&sci_grid, Some("sci"));
+        keys.extend(keypad::build(&grid, &keypad::NUMBERS, 4, 3, on));
         ui.keys.replace(keys);
 
         ui.connect();
         ui.apply_motion();
         ui.show_angle();
         ui.rebuild_tape();
-        ui.refresh();
+        ui.apply_mode();
         ui
     }
 
@@ -250,12 +291,12 @@ impl Ui {
         let weak = Rc::downgrade(self);
         self.tape.connect_row_activated(move |_, row| {
             let Some(ui) = weak.upgrade() else { return };
-            let raw = {
+            let text = {
                 let s = ui.session.borrow();
-                s.history.get(row.index() as usize).map(|e| e.raw.clone())
+                s.history.get(row.index() as usize).and_then(|e| s.insertable(e))
             };
-            if let Some(raw) = raw {
-                ui.insert_value(&raw);
+            if let Some(text) = text {
+                ui.insert_value(&text);
             }
         });
 
@@ -263,6 +304,31 @@ impl Ui {
         self.angle.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
                 ui.toggle_angle();
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.prog_button.connect_toggled(move |b| {
+            if let Some(ui) = weak.upgrade()
+                && !ui.syncing.get()
+            {
+                ui.set_mode(if b.is_active() { Mode::Programmer } else { Mode::Scientific });
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.bits_button.connect_toggled(move |b| {
+            if let Some(ui) = weak.upgrade()
+                && let Some(panel) = &*ui.panel.borrow()
+            {
+                panel.show_bits(b.is_active());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.word_button.set_create_popup_func(move |menu| {
+            if menu.popover().is_none()
+                && let Some(ui) = weak.upgrade()
+            {
+                menu.set_popover(Some(&ui.word_popover()));
             }
         });
 
@@ -315,8 +381,9 @@ impl Ui {
 
     fn key(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         use gdk::Key as K;
-        // Keys belong to the settings popover while it is open.
-        if self.menu.popover().is_some_and(|p| p.is_visible()) {
+        // Keys belong to a popover while one is open.
+        let open = |m: &gtk::MenuButton| m.popover().is_some_and(|p| p.is_visible());
+        if open(&self.menu) || open(&self.word_button) {
             return glib::Propagation::Proceed;
         }
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
@@ -366,6 +433,28 @@ impl Ui {
             }
             K::comma if ctrl => {
                 self.menu.popup();
+                stop
+            }
+            K::m | K::M if ctrl => {
+                let next = match self.session.borrow().mode {
+                    Mode::Scientific => Mode::Programmer,
+                    Mode::Programmer => Mode::Scientific,
+                };
+                self.set_mode(next);
+                stop
+            }
+            K::b | K::B if ctrl && self.is_programmer() => {
+                self.bits_button.set_active(!self.bits_button.is_active());
+                stop
+            }
+            K::h | K::H | K::d | K::D | K::o | K::O | K::b | K::B if alt && self.is_programmer() => {
+                let base = match keyval.to_lower() {
+                    K::h => Base::Hex,
+                    K::d => Base::Dec,
+                    K::o => Base::Oct,
+                    _ => Base::Bin,
+                };
+                self.set_base(base);
                 stop
             }
             _ if !on_text && !ctrl && !alt => {
@@ -441,7 +530,7 @@ impl Ui {
         let text = self.text.text();
         let cursor = self.text.position() as usize;
         let prev = text.chars().nth(cursor.wrapping_sub(1));
-        let wrap = raw.starts_with('-') && prev.is_some_and(|c| c.is_alphanumeric() || c == ')' || c == '.');
+        let wrap = raw.starts_with('−') && prev.is_some_and(|c| c.is_alphanumeric() || c == ')' || c == '.');
         let s = if wrap { format!("({raw})") } else { raw.to_string() };
         self.allow_continue.set(false);
         self.insert(&s);
@@ -488,6 +577,11 @@ impl Ui {
             Show::Preview(v) => self.result.set(Kind::Preview, &s.display(v)),
             Show::Result(v) => self.result.set(Kind::Result, &s.display(v)),
             Show::Error(e) => self.result.set(Kind::Error, &e.message()),
+        }
+        if s.mode == Mode::Programmer
+            && let Some(panel) = &*self.panel.borrow()
+        {
+            panel.update(s.int_value(), s.base, s.ctx.word);
         }
     }
 
@@ -717,4 +811,200 @@ impl Ui {
             }
         }
     }
+}
+
+/// A 3×5 grid for a function block, spaced like the keypad around it.
+fn block_grid() -> gtk::Grid {
+    let g = gtk::Grid::new();
+    g.set_row_homogeneous(true);
+    g.set_column_homogeneous(true);
+    g.set_row_spacing(6);
+    g.set_column_spacing(6);
+    g
+}
+
+fn word_label(w: Word) -> String {
+    format!("{}{}", if w.signed { 'i' } else { 'u' }, w.bits)
+}
+
+/// Programmer mode.
+impl Ui {
+    pub fn is_programmer(&self) -> bool {
+        self.session.borrow().mode == Mode::Programmer
+    }
+
+    pub fn set_mode(&self, mode: Mode) {
+        let notice = self.session.borrow_mut().set_mode(mode);
+        self.set_text("", None);
+        self.apply_mode();
+        // The control that switched modes may now be hidden; typing goes on.
+        self.text.grab_focus_without_selecting();
+        if let Some(n) = notice {
+            self.show_toast(&n);
+        }
+    }
+
+    pub fn set_base(&self, base: Base) {
+        let text = self.session.borrow_mut().set_base(base);
+        if let Some(t) = text {
+            self.set_text(&t, None);
+        }
+        self.apply_keys();
+        self.refresh();
+    }
+
+    pub fn set_word(&self, word: Word) {
+        self.session.borrow_mut().set_word(word);
+        self.word_button.set_label(&word_label(word));
+        self.refresh();
+    }
+
+    fn toggle_bit(&self, i: u32) {
+        let text = self.session.borrow_mut().toggle_bit(i);
+        if let Some(t) = text {
+            self.set_text(&t, None);
+        }
+    }
+
+    /// Build the programmer keys and panel the first time they are needed.
+    fn ensure_programmer(&self) {
+        if self.panel.borrow().is_some() {
+            return;
+        }
+        let weak = self.me.borrow().clone();
+        let on: keypad::OnAction = Rc::new(move |a| {
+            if let Some(ui) = weak.upgrade() {
+                ui.action(a);
+            }
+        });
+        let grid = block_grid();
+        let keys = keypad::build(&grid, &keypad::PROG_FUNCTIONS, 3, 0, on);
+        self.fn_stack.add_named(&grid, Some("prog"));
+        self.prog_keys.replace(keys);
+
+        let (w1, w2) = (self.me.borrow().clone(), self.me.borrow().clone());
+        let panel = Panel::new(
+            Rc::new(move |b| {
+                if let Some(ui) = w1.upgrade() {
+                    ui.set_base(b);
+                }
+            }),
+            Rc::new(move |i| {
+                if let Some(ui) = w2.upgrade() {
+                    ui.toggle_bit(i);
+                }
+            }),
+        );
+        panel.show_bits(self.bits_button.is_active());
+        self.panel_revealer.set_child(Some(&panel.root));
+        self.panel.replace(Some(panel));
+    }
+
+    /// Bring every part of the window in line with the current mode.
+    fn apply_mode(&self) {
+        let (mode, word) = {
+            let s = self.session.borrow();
+            (s.mode, s.ctx.word)
+        };
+        let prog = mode == Mode::Programmer;
+        if prog {
+            self.ensure_programmer();
+            self.window.add_css_class("programmer");
+        } else {
+            self.window.remove_css_class("programmer");
+        }
+        self.syncing.set(true);
+        self.prog_button.set_active(prog);
+        self.sci_button.set_active(!prog);
+        self.syncing.set(false);
+        self.angle.set_visible(!prog);
+        self.word_button.set_visible(prog);
+        self.bits_button.set_visible(prog);
+        self.word_button.set_label(&word_label(word));
+        self.word_button.set_tooltip_text(Some("Word size and signedness"));
+        self.fn_stack.set_visible_child_name(if prog { "prog" } else { "sci" });
+        self.panel_revealer.set_reveal_child(prog);
+        self.apply_keys();
+        self.refresh();
+    }
+
+    /// Shared keys: their face in this mode and which digits the base allows.
+    fn apply_keys(&self) {
+        let (mode, base) = {
+            let s = self.session.borrow();
+            (s.mode, s.base)
+        };
+        for k in self.keys.borrow().iter().chain(self.prog_keys.borrow().iter()) {
+            k.set_mode(mode, base);
+        }
+    }
+
+    /// Word size and signedness, as two segmented rows.
+    fn word_popover(&self) -> gtk::Popover {
+        let word = self.session.borrow().ctx.word;
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        list.add_css_class("settings");
+
+        let sizes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        sizes.add_css_class("segmented");
+        let mut first: Option<gtk::ToggleButton> = None;
+        for bits in [8u32, 16, 32, 64] {
+            let b = gtk::ToggleButton::with_label(&bits.to_string());
+            b.set_group(first.as_ref());
+            b.set_active(bits == word.bits);
+            b.update_property(&[gtk::accessible::Property::Label(&format!("{bits} bits"))]);
+            let weak = self.me.borrow().clone();
+            b.connect_toggled(move |b| {
+                if b.is_active()
+                    && let Some(ui) = weak.upgrade()
+                {
+                    let w = ui.session.borrow().ctx.word;
+                    ui.set_word(Word { bits, ..w });
+                }
+            });
+            sizes.append(&b);
+            first.get_or_insert(b);
+        }
+        list.append(&setting_row("Word size", &sizes));
+
+        let signs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        signs.add_css_class("segmented");
+        let signed = gtk::ToggleButton::with_label("Signed");
+        let unsigned = gtk::ToggleButton::with_label("Unsigned");
+        unsigned.set_group(Some(&signed));
+        if word.signed { signed.set_active(true) } else { unsigned.set_active(true) }
+        let weak = self.me.borrow().clone();
+        signed.connect_toggled(move |b| {
+            if let Some(ui) = weak.upgrade() {
+                let w = ui.session.borrow().ctx.word;
+                ui.set_word(Word { signed: b.is_active(), ..w });
+            }
+        });
+        signs.append(&signed);
+        signs.append(&unsigned);
+        list.append(&setting_row("Numbers", &signs));
+
+        let popover = gtk::Popover::new();
+        popover.add_css_class("settings-popover");
+        popover.set_child(Some(&list));
+        let weak = self.me.borrow().clone();
+        popover.connect_closed(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.text.grab_focus_without_selecting();
+            }
+        });
+        popover
+    }
+}
+
+fn setting_row(title: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let t = gtk::Label::new(Some(title));
+    t.set_xalign(0.0);
+    t.set_hexpand(true);
+    t.add_css_class("title");
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    row.add_css_class("setting");
+    row.append(&t);
+    row.append(control);
+    row
 }

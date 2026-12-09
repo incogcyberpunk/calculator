@@ -78,4 +78,23 @@ stopped || { echo "  FAIL: Ctrl+Q did not quit"; exit 1; }
 grep -v '^#' "$file" | cut -f2- | sed 's/^/  /'
 [[ $(grep -vc '^#' "$file") == 2 ]] || { echo "  FAIL: expected 2 entries"; exit 1; }
 grep -q 'reduce-motion = true' "$XDG_CONFIG_HOME/calculator/settings" || { echo "  FAIL: settings rewritten"; exit 1; }
+
+echo "programmer mode from the keyboard (Ctrl+M, Alt+H), remembered on quit:"
+printf 'history-limit = 200\n' > "$XDG_CONFIG_HOME/calculator/settings"
+start
+wait_focus
+wtype -M ctrl -k m -m ctrl
+sleep 0.2
+wtype -M alt -k h -m alt
+sleep 0.2
+type_line "ff and 3c"
+type_line "dead<<10"
+wait_focus
+wtype -M ctrl -k q -m ctrl
+stopped || { echo "  FAIL: Ctrl+Q did not quit"; exit 1; }
+grep -v '^#' "$file" | tail -2 | cut -f2- | sed 's/^/  /'
+tail -1 "$file" | grep -q $'prog\thex\tdead<<10\tDEAD 0000' || { echo "  FAIL: programmer entry"; exit 1; }
+grep -q 'mode = prog' "$state/calculator/state" && grep -q 'base = hex' "$state/calculator/state" \
+    || { echo "  FAIL: mode and base not remembered"; cat "$state/calculator/state"; exit 1; }
+echo "  state: $(grep -E '^(mode|base|word-bits|signed)' "$state/calculator/state" | tr '\n' ' ')"
 echo "ok"

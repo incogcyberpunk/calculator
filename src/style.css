@@ -90,6 +90,36 @@ button.pill:hover {
   color: var(--text);
 }
 
+button.pill:checked,
+menubutton.pill > button:checked {
+  background-color: color-mix(in srgb, var(--accent) 18%, var(--mantle));
+  color: var(--accent);
+}
+
+menubutton.pill > button {
+  background: none;
+  border: none;
+  box-shadow: none;
+  min-height: 0;
+  padding: 0;
+  color: inherit;
+}
+
+menubutton.pill {
+  background-color: var(--mantle);
+  border-radius: 8px;
+  padding: 5px 10px;
+  color: var(--subtext0);
+  font-size: 13px;
+  font-weight: 600;
+  font-feature-settings: "tnum";
+}
+
+menubutton.pill:hover {
+  background-color: var(--surface0);
+  color: var(--text);
+}
+
 menubutton.flat-icon > button,
 windowcontrols > button {
   background: none;
@@ -210,6 +240,94 @@ result.error {
   font-weight: 400;
 }
 
+/* ---- programmer panel ---- */
+
+.prog-panel {
+  margin: 4px 0 2px 0;
+  padding: 4px 0;
+  border-radius: 10px;
+  background-color: var(--mantle);
+}
+
+button.base-row {
+  background: none;
+  border: none;
+  box-shadow: none;
+  min-height: 0;
+  padding: 2px 8px;
+  border-radius: 8px;
+}
+
+button.base-row:hover {
+  background-color: color-mix(in srgb, var(--surface0) 55%, transparent);
+}
+
+button.base-row .tag {
+  color: var(--overlay1);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+button.base-row .value {
+  color: var(--subtext0);
+  font-size: 15px;
+  font-feature-settings: "tnum";
+}
+
+button.base-row.current .tag {
+  color: var(--accent);
+}
+
+button.base-row.current .value {
+  color: var(--text);
+}
+
+.bits {
+  padding: 2px 8px;
+}
+
+.bits .nibble {
+  margin-left: 8px;
+}
+
+button.bit {
+  background: none;
+  border: none;
+  box-shadow: none;
+  min-height: 0;
+  min-width: 19px;
+  padding: 1px 0;
+  border-radius: 5px;
+  color: var(--overlay1);
+  font-size: 15px;
+  font-feature-settings: "tnum";
+}
+
+button.bit:hover {
+  background-color: var(--surface0);
+  color: var(--text);
+}
+
+button.bit.set {
+  color: var(--accent);
+}
+
+button.bit:disabled {
+  color: var(--surface1);
+}
+
+.bits .index {
+  margin-left: 8px;
+  color: var(--overlay1);
+  font-size: 13px;
+  font-feature-settings: "tnum";
+}
+
+.bits .index:disabled {
+  color: var(--surface1);
+}
+
 .toast {
   margin-top: 6px;
   padding: 5px 12px;
@@ -273,6 +391,21 @@ button.key.fn:hover {
   background-color: color-mix(in srgb, var(--surface0) 60%, transparent);
 }
 
+button.key.hex {
+  background-color: color-mix(in srgb, var(--surface0) 55%, var(--mantle));
+  color: var(--text);
+}
+
+button.key.hex:hover {
+  background-color: var(--surface0);
+}
+
+button.key:disabled,
+button.key.hex:disabled {
+  background-color: color-mix(in srgb, var(--surface0) 30%, var(--mantle));
+  color: var(--surface1);
+}
+
 button.key.fn:active {
   background-color: var(--surface0);
 }
@@ -308,6 +441,10 @@ button.key.clear {
 button.key.util:hover,
 button.key.clear:hover {
   background-color: var(--surface0);
+}
+
+button.key.word {
+  font-size: 15px;
 }
 
 button.key.eq {
@@ -457,7 +594,8 @@ popover.settings-popover > arrow {
   color: var(--surface2);
 }
 
-.settings :focus-visible {
+.settings button:focus-visible,
+.settings switch:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
