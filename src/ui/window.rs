@@ -13,6 +13,15 @@ use super::result_view::{Kind, ResultView};
 use crate::engine::{Angle, Value};
 use crate::session::{Commit, Entry, Session, Show};
 use crate::store::history;
+use crate::store::settings::{self, Settings, State};
+
+/// What the window starts from: the session (history loaded) and the
+/// settings and remembered state it was built with.
+pub struct Loaded {
+    pub session: Session,
+    pub settings: Settings,
+    pub state: State,
+}
 
 pub struct Ui {
     pub window: gtk::ApplicationWindow,
@@ -22,7 +31,13 @@ pub struct Ui {
     pub tape: gtk::ListBox,
     pub tape_scroll: gtk::ScrolledWindow,
     pub angle: gtk::Button,
+    pub menu: gtk::MenuButton,
     pub toast: gtk::Label,
+    pub settings: RefCell<Settings>,
+    /// The state as last written, to skip writing it when nothing changed.
+    saved_state: RefCell<State>,
+    /// GTK's animation setting as the desktop had it before reduce motion.
+    desktop_animations: bool,
     pub keys: RefCell<Vec<Key>>,
     pub second: Rc<Cell<bool>>,
     /// Set while the program itself edits the text, so the insert handler
@@ -49,7 +64,8 @@ fn now() -> i64 {
 }
 
 impl Ui {
-    pub fn new(app: &gtk::Application, session: Session, persist: bool) -> Rc<Ui> {
+    pub fn new(app: &gtk::Application, loaded: Loaded, persist: bool) -> Rc<Ui> {
+        let Loaded { session, settings, state } = loaded;
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title("Calculator")
@@ -78,7 +94,7 @@ impl Ui {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         header.append(&spacer);
-        let angle = gtk::Button::with_label("DEG");
+        let angle = gtk::Button::new();
         angle.add_css_class("pill");
         angle.set_focus_on_click(false);
         header.append(&angle);
@@ -162,7 +178,11 @@ impl Ui {
             tape,
             tape_scroll,
             angle,
+            menu,
             toast,
+            settings: RefCell::new(settings),
+            saved_state: RefCell::new(state),
+            desktop_animations: gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations()),
             keys: RefCell::new(Vec::new()),
             second: Rc::new(Cell::new(false)),
             raw_edit: Cell::new(false),
@@ -191,6 +211,8 @@ impl Ui {
         ui.keys.replace(keys);
 
         ui.connect();
+        ui.apply_motion();
+        ui.show_angle();
         ui.rebuild_tape();
         ui.refresh();
         ui
@@ -244,6 +266,25 @@ impl Ui {
             }
         });
 
+        // The settings popover is built the first time it opens.
+        let weak = Rc::downgrade(self);
+        self.menu.set_create_popup_func(move |menu| {
+            if menu.popover().is_none()
+                && let Some(ui) = weak.upgrade()
+            {
+                menu.set_popover(Some(&super::settings::build(&ui)));
+            }
+        });
+        // Give the keyboard back to the input when the popover closes.
+        let weak = Rc::downgrade(self);
+        self.menu.connect_active_notify(move |m| {
+            if !m.is_active()
+                && let Some(ui) = weak.upgrade()
+            {
+                ui.text.grab_focus_without_selecting();
+            }
+        });
+
         // The newest tape row stays in view as rows are added; see scroll_tape_to_end.
         let weak = Rc::downgrade(self);
         self.tape_scroll.connect_map(move |_| {
@@ -274,12 +315,16 @@ impl Ui {
 
     fn key(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         use gdk::Key as K;
+        // Keys belong to the settings popover while it is open.
+        if self.menu.popover().is_some_and(|p| p.is_visible()) {
+            return glib::Propagation::Proceed;
+        }
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
         let alt = state.contains(gdk::ModifierType::ALT_MASK);
         let on_text = self.text.has_focus();
         let stop = glib::Propagation::Stop;
         match keyval {
-            K::Return | K::KP_Enter | K::ISO_Enter if !on_text && self.focus_is_button() => {
+            K::Return | K::KP_Enter | K::ISO_Enter | K::space if !on_text && self.focus_activates() => {
                 glib::Propagation::Proceed
             }
             K::Return | K::KP_Enter | K::ISO_Enter | K::equal | K::KP_Equal if !ctrl && !alt => {
@@ -319,6 +364,10 @@ impl Ui {
                 self.toggle_angle();
                 stop
             }
+            K::comma if ctrl => {
+                self.menu.popup();
+                stop
+            }
             _ if !on_text && !ctrl && !alt => {
                 // Typing while a key has keyboard focus still types.
                 match keyval.to_unicode().filter(|c| !c.is_control() && *c != ' ') {
@@ -334,8 +383,11 @@ impl Ui {
         }
     }
 
-    fn focus_is_button(&self) -> bool {
-        gtk::prelude::GtkWindowExt::focus(&self.window).is_some_and(|w| w.is::<gtk::Button>())
+    /// Keyboard focus is on something Enter or Space should press: a key, a
+    /// header control or a tape row.
+    fn focus_activates(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|w| w.is::<gtk::Button>() || w.is::<gtk::ListBoxRow>())
     }
 
     fn has_selection(&self) -> bool {
@@ -512,13 +564,63 @@ impl Ui {
             Angle::Rad => Angle::Deg,
         };
         self.session.borrow_mut().set_angle(next);
-        self.angle.set_label(if next == Angle::Deg { "DEG" } else { "RAD" });
-        self.angle.set_tooltip_text(Some(if next == Angle::Deg {
-            "Angles in degrees  Ctrl+D"
-        } else {
-            "Angles in radians  Ctrl+D"
-        }));
+        self.show_angle();
         self.refresh();
+    }
+
+    fn show_angle(&self) {
+        let deg = self.session.borrow().ctx.angle == Angle::Deg;
+        self.angle.set_label(if deg { "DEG" } else { "RAD" });
+        self.angle.set_tooltip_text(Some(if deg { "Angles in degrees  Ctrl+D" } else { "Angles in radians  Ctrl+D" }));
+        self.angle.update_property(&[gtk::accessible::Property::Label(if deg {
+            "Angle unit: degrees"
+        } else {
+            "Angle unit: radians"
+        })]);
+    }
+
+    /// Change settings from the popover: apply, then save.
+    pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) {
+        let before = self.settings.borrow().clone();
+        f(&mut self.settings.borrow_mut());
+        let now = self.settings.borrow().clone();
+        if now == before {
+            return;
+        }
+        if now.reduce_motion != before.reduce_motion {
+            self.apply_motion();
+        }
+        if now.history_limit != before.history_limit {
+            self.session.borrow_mut().set_history_limit(now.history_limit);
+            self.sync_tape_len();
+            self.schedule_save();
+        }
+        // The start-up angle is only for the next start; this session keeps
+        // whatever the DEG button says.
+        if self.persist
+            && let Some(path) = settings::settings_path()
+            && let Err(e) = now.save(&path)
+        {
+            eprintln!("calculator: cannot save settings to {}: {e}", path.display());
+        }
+    }
+
+    /// Reduce motion sets GTK's own animation switch for this process, so CSS
+    /// transitions and our own animations stop together.
+    fn apply_motion(&self) {
+        let on = settings::animations_enabled(self.desktop_animations, self.settings.borrow().reduce_motion);
+        if let Some(s) = gtk::Settings::default()
+            && s.is_gtk_enable_animations() != on
+        {
+            s.set_gtk_enable_animations(on);
+        }
+    }
+
+    pub fn clear_history(&self) -> usize {
+        let n = self.session.borrow_mut().clear_history();
+        self.tape.remove_all();
+        self.save();
+        n
     }
 
     fn copy_result(&self) {
@@ -550,6 +652,28 @@ impl Ui {
 }
 
 impl Ui {
+    /// Mode, base and word size, written only when they changed.
+    fn save_state(&self) {
+        let state = {
+            let s = self.session.borrow();
+            let mut st = self.saved_state.borrow().clone();
+            st.mode = s.mode;
+            st.base = s.base;
+            st.word = s.ctx.word;
+            st
+        };
+        if state == *self.saved_state.borrow() {
+            return;
+        }
+        let Some(path) = settings::state_path() else { return };
+        match state.save(&path) {
+            Ok(()) => {
+                self.saved_state.replace(state);
+            }
+            Err(e) => eprintln!("calculator: cannot save state to {}: {e}", path.display()),
+        }
+    }
+
     /// Save a moment after the last calculation, so a burst of them is one
     /// write and a crash loses at most that moment.
     fn schedule_save(&self) {
@@ -566,13 +690,17 @@ impl Ui {
         self.save_timer.replace(Some(id));
     }
 
-    /// Write the history if it changed. Called after calculations, when the
-    /// window hides, and before the process exits.
+    /// Write the history if it changed, and the remembered state. Called
+    /// after calculations, when the window hides, and before the process exits.
     pub fn save(&self) {
         if let Some(id) = self.save_timer.take() {
             id.remove();
         }
-        if !self.persist || !self.session.borrow().history_dirty {
+        if !self.persist {
+            return;
+        }
+        self.save_state();
+        if !self.session.borrow().history_dirty {
             return;
         }
         let Some(path) = history::path() else { return };

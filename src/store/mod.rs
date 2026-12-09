@@ -6,6 +6,7 @@
 //! from memory and says so on stderr.
 
 pub mod history;
+pub mod settings;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

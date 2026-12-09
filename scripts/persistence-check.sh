@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# End-to-end check of saved history, using a throwaway XDG_STATE_HOME so your
-# real history is untouched:
+# End-to-end check of saved history and settings, using throwaway
+# XDG_STATE_HOME and XDG_CONFIG_HOME directories so your real files are
+# untouched:
 #   1. calculations typed into the window are written to the history file,
 #   2. they come back after Ctrl+Q and a fresh start,
-#   3. SIGTERM (logout, `kill`) saves too.
+#   3. SIGTERM (logout, `kill`) saves too,
+#   4. a settings file is read at start: history-limit = 2 keeps two entries.
 # Leaves a screenshot of the reloaded tape in target/history-check.png.
 #
 # Needs Hyprland (hyprctl), wtype and grim. Keys are sent only after hyprctl
@@ -14,6 +16,7 @@ bin=${1:-"$(dirname "$0")/../target/release/calculator"}
 class=dev.incog.calculator
 state=$(mktemp -d)
 export XDG_STATE_HOME=$state
+export XDG_CONFIG_HOME=$state/config
 file=$state/calculator/history
 
 focused() { hyprctl activewindow -j | grep -q "\"class\": \"$class\""; }
@@ -63,4 +66,16 @@ kill -TERM "$pid"
 stopped || { echo "  FAIL: SIGTERM did not stop it"; exit 1; }
 grep -v '^#' "$file" | tail -1 | cut -f2- | sed 's/^/  /'
 [[ $(grep -vc '^#' "$file") == 4 ]] || { echo "  FAIL: expected 4 entries"; exit 1; }
+
+echo "settings file with history-limit = 2:"
+mkdir -p "$XDG_CONFIG_HOME/calculator"
+printf 'reduce-motion = true\nhistory-limit = 2\n' > "$XDG_CONFIG_HOME/calculator/settings"
+start
+type_line "6*7"
+wait_focus
+wtype -M ctrl -k q -m ctrl
+stopped || { echo "  FAIL: Ctrl+Q did not quit"; exit 1; }
+grep -v '^#' "$file" | cut -f2- | sed 's/^/  /'
+[[ $(grep -vc '^#' "$file") == 2 ]] || { echo "  FAIL: expected 2 entries"; exit 1; }
+grep -q 'reduce-motion = true' "$XDG_CONFIG_HOME/calculator/settings" || { echo "  FAIL: settings rewritten"; exit 1; }
 echo "ok"

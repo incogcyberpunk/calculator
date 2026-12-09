@@ -322,3 +322,142 @@ button.key.eq:hover {
 button.key.eq:focus-visible {
   outline-color: var(--text);
 }
+
+/* ---- settings popover ---- */
+
+popover.settings-popover > contents {
+  background-color: var(--crust);
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+}
+
+popover.settings-popover > arrow {
+  background-color: var(--crust);
+}
+
+.settings {
+  min-width: 300px;
+}
+
+.setting {
+  padding: 10px 10px;
+}
+
+.setting + .setting {
+  border-top: 1px solid var(--surface0);
+}
+
+.setting .title {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.setting .caption {
+  color: var(--overlay2);
+  font-size: 13px;
+}
+
+.settings switch {
+  background-color: var(--surface1);
+  border: none;
+  border-radius: 999px;
+}
+
+.settings switch:checked {
+  background-color: var(--accent);
+}
+
+.settings switch > slider {
+  background-color: var(--text);
+  border: none;
+  box-shadow: none;
+}
+
+.settings switch:checked > slider {
+  background-color: var(--crust);
+}
+
+.settings .segmented {
+  background-color: var(--mantle);
+  border-radius: 9px;
+  padding: 3px;
+}
+
+.settings .segmented > button {
+  background: none;
+  border: none;
+  box-shadow: none;
+  min-height: 0;
+  padding: 4px 10px;
+  border-radius: 7px;
+  color: var(--overlay2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings .segmented > button:checked {
+  background-color: var(--surface0);
+  color: var(--text);
+}
+
+.settings .stepper {
+  background-color: var(--mantle);
+  border-radius: 9px;
+  padding: 3px;
+}
+
+.settings .stepper > button {
+  background: none;
+  border: none;
+  box-shadow: none;
+  min-height: 0;
+  min-width: 28px;
+  padding: 3px 0;
+  border-radius: 7px;
+  color: var(--subtext1);
+  font-size: 15px;
+}
+
+.settings .stepper > button:hover {
+  background-color: var(--surface0);
+  color: var(--text);
+}
+
+.settings .stepper > button:disabled {
+  color: var(--surface1);
+}
+
+.settings .stepper > .value {
+  color: var(--text);
+  font-size: 15px;
+  font-feature-settings: "tnum";
+}
+
+.settings button.danger {
+  background-color: var(--mantle);
+  border: none;
+  box-shadow: none;
+  border-radius: 9px;
+  padding: 8px 12px;
+  color: var(--red);
+  font-size: 15px;
+}
+
+.settings button.danger:hover {
+  background-color: var(--surface0);
+}
+
+.settings button.danger.armed {
+  background-color: var(--red);
+  color: var(--crust);
+}
+
+.settings button.danger:disabled {
+  color: var(--surface2);
+}
+
+.settings :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

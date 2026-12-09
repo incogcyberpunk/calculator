@@ -9,10 +9,11 @@ use std::time::Instant;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use super::window::Ui;
+use super::window::{Loaded, Ui};
 use crate::lifecycle::{self, Lifecycle, Timer};
 use crate::session::Session;
 use crate::store::history;
+use crate::store::settings::{self, Settings, State};
 
 /// SIGTERM, SIGINT and SIGHUP delivered on the main loop, through GLib's
 /// `g_unix_signal_add_full`, which the Rust bindings do not wrap.
@@ -127,18 +128,38 @@ impl Shell {
         ui
     }
 
-    fn load_session(&self) -> Session {
-        let mut session = Session::default();
-        if !self.persist {
-            return session;
+    fn load_session(&self) -> Loaded {
+        let mut settings = Settings::default();
+        let mut state = State::default();
+        if self.persist {
+            if let Some(path) = settings::settings_path() {
+                match Settings::load(&path) {
+                    Ok(s) => settings = s,
+                    Err(e) => eprintln!("calculator: cannot read {}: {e}; using default settings", path.display()),
+                }
+            }
+            if let Some(path) = settings::state_path() {
+                match State::load(&path) {
+                    Ok(s) => state = s,
+                    Err(e) => eprintln!("calculator: cannot read {}: {e}", path.display()),
+                }
+            }
         }
-        if let Some(path) = history::path() {
+        let mut session = Session::default();
+        session.history_limit = settings.history_limit;
+        session.ctx.angle = settings.angle;
+        session.mode = state.mode;
+        session.base = state.base;
+        session.ctx.word = state.word;
+        if self.persist
+            && let Some(path) = history::path()
+        {
             match history::load(&path, session.history_limit) {
                 Ok(entries) => session.set_history(entries),
                 Err(e) => eprintln!("calculator: cannot read {}: {e}; starting with an empty history", path.display()),
             }
         }
-        session
+        Loaded { session, settings, state }
     }
 
     /// Show the window, building it on first use.
