@@ -209,12 +209,17 @@ impl Num {
         Ok(Num::Dec(acc))
     }
 
-    /// The final rounding applied to a whole expression's result. Decimal is
-    /// rounded to 25 significant digits, which absorbs the last-place error of
-    /// a 28-digit division: `1/3×3` is 1.
+    /// The final rounding applied to a whole expression's result. A decimal
+    /// whose last few of 28 digits are division error (`1/3×3` is
+    /// 0.999…9) is rounded to the short number it should be. Anything else
+    /// keeps every digit, so continuing from `1/3` stays exact.
     pub fn finish(self) -> Num {
         match self {
-            Num::Dec(d) => Num::Dec(d.round_sf(25).unwrap_or(d).normalize()),
+            Num::Dec(d) => {
+                let r = d.round_sf(25).unwrap_or(d).normalize();
+                let digits = r.mantissa().unsigned_abs().to_string().trim_end_matches('0').len();
+                Num::Dec(if digits <= 20 { r } else { d.normalize() })
+            }
             Num::Float(f) => tidy(f),
         }
     }

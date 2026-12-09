@@ -15,7 +15,7 @@ pub mod sci;
 mod tests;
 
 pub use num::Num;
-pub use parser::{BinOp, Expr};
+pub use parser::Expr;
 
 /// Degrees or radians, for trigonometric functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +114,7 @@ impl CalcError {
             CalcError::Incomplete => "Incomplete expression".into(),
             CalcError::Invalid => "Invalid expression".into(),
             CalcError::Unknown(name) => format!("Unknown name “{name}”"),
-            CalcError::DivideByZero => "Can't divide by zero".into(),
+            CalcError::DivideByZero => "Can’t divide by zero".into(),
             CalcError::Domain => "Not defined for this input".into(),
             CalcError::TooLarge => "Number too large".into(),
         }
