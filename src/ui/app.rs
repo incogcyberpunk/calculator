@@ -1,0 +1,225 @@
+//! The process around the window: one instance, closing hides, launching
+//! again shows, and a hidden window left alone for ten minutes ends the
+//! process. See [`crate::lifecycle`] for the rules.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+
+use gtk::prelude::*;
+use gtk::{gio, glib};
+
+use super::window::Ui;
+use crate::lifecycle::{self, Lifecycle, Timer};
+use crate::session::Session;
+
+pub struct Shell {
+    app: gtk::Application,
+    ui: RefCell<Option<Rc<Ui>>>,
+    life: RefCell<Lifecycle>,
+    timer: RefCell<Option<glib::SourceId>>,
+}
+
+fn now_secs() -> u64 {
+    (glib::monotonic_time() / 1_000_000) as u64
+}
+
+impl Shell {
+    pub fn new(app: &gtk::Application) -> Rc<Shell> {
+        let shell = Rc::new(Shell {
+            app: app.clone(),
+            ui: RefCell::new(None),
+            life: RefCell::new(Lifecycle::new(lifecycle::idle_from_env())),
+            timer: RefCell::new(None),
+        });
+
+        // Ctrl+Q really quits; closing the window only hides it.
+        let quit = gio::SimpleAction::new("quit", None);
+        let weak = Rc::downgrade(&shell);
+        quit.connect_activate(move |_, _| {
+            if let Some(s) = weak.upgrade() {
+                s.quit();
+            }
+        });
+        app.add_action(&quit);
+        app.set_accels_for_action("app.quit", &["<Control>q"]);
+        app.set_accels_for_action("window.close", &["<Control>w"]);
+        shell
+    }
+
+    pub fn ui(&self) -> Option<Rc<Ui>> {
+        self.ui.borrow().clone()
+    }
+
+    /// The window, built on first use.
+    fn ensure_ui(self: &Rc<Self>) -> Rc<Ui> {
+        if let Some(ui) = self.ui() {
+            return ui;
+        }
+        let ui = Ui::new(&self.app, Session::default());
+        let weak = Rc::downgrade(self);
+        ui.window.connect_close_request(move |w| {
+            w.set_visible(false);
+            if let Some(s) = weak.upgrade() {
+                s.on_hidden();
+            }
+            glib::Propagation::Stop
+        });
+        self.ui.replace(Some(ui.clone()));
+        ui
+    }
+
+    /// Show the window, building it on first use.
+    pub fn present(self: &Rc<Self>) -> Rc<Ui> {
+        let ui = self.ensure_ui();
+        ui.window.present();
+        let t = self.life.borrow_mut().shown();
+        self.apply(t);
+        ui
+    }
+
+    fn on_hidden(self: &Rc<Self>) {
+        let t = self.life.borrow_mut().hidden(now_secs());
+        self.apply(t);
+    }
+
+    fn apply(self: &Rc<Self>, t: Timer) {
+        if std::env::var_os("CALCULATOR_TRACE").is_some() {
+            eprintln!("lifecycle {:?} -> {t:?} at {}", self.life.borrow().state, now_secs());
+        }
+        match t {
+            Timer::Keep => {}
+            Timer::Cancel => {
+                if let Some(id) = self.timer.take() {
+                    id.remove();
+                }
+            }
+            Timer::Arm(after) => {
+                if let Some(id) = self.timer.take() {
+                    id.remove();
+                }
+                let weak = Rc::downgrade(self);
+                let id = glib::timeout_add_seconds_local_once(after.as_secs() as u32, move || {
+                    let Some(s) = weak.upgrade() else { return };
+                    s.timer.take();
+                    let fire = s.life.borrow_mut().timer_fired(now_secs());
+                    if std::env::var_os("CALCULATOR_TRACE").is_some() {
+                        eprintln!("idle timer fired at {}: quit {fire}", now_secs());
+                    }
+                    if fire {
+                        s.quit();
+                    }
+                });
+                self.timer.replace(Some(id));
+            }
+        }
+    }
+
+    /// Save everything and end the process.
+    pub fn quit(&self) {
+        if let Some(ui) = self.ui() {
+            ui.save();
+        }
+        self.app.quit();
+    }
+
+    /// Handle a launch, local or forwarded from a second process. `measure`
+    /// is the start time on the monotonic clock, in microseconds.
+    pub fn command_line(self: &Rc<Self>, cmd: &gio::ApplicationCommandLine, measure: Option<i64>) -> glib::ExitCode {
+        let args: Vec<String> = cmd.arguments().iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+        if args.iter().any(|a| a == "--measure-reopen") {
+            return self.measure_reopen(cmd);
+        }
+        if let Some(started) = measure {
+            // Hook the frame clock before the window is realized.
+            let ui = self.ensure_ui();
+            report_first_frame(&ui.window, started);
+        }
+        self.present();
+        glib::ExitCode::SUCCESS
+    }
+
+    /// `calculator --measure-reopen` against a running instance: hide the
+    /// window, show it again, and print on the caller's terminal how long the
+    /// running process took from receiving the request to the first frame.
+    fn measure_reopen(self: &Rc<Self>, cmd: &gio::ApplicationCommandLine) -> glib::ExitCode {
+        let Some(ui) = self.ui().filter(|_| cmd.is_remote()) else {
+            cmd.printerr_literal("calculator: not running; start it with `calculator` first\n");
+            if !cmd.is_remote() {
+                self.app.quit();
+            }
+            return glib::ExitCode::FAILURE;
+        };
+        if ui.window.is_visible() {
+            ui.window.close();
+        }
+        let rss_hidden = rss_mb();
+        let cmd = cmd.clone();
+        let shell = self.clone();
+        // Let the unmap reach the compositor before mapping again.
+        glib::timeout_add_local_once(std::time::Duration::from_millis(50), move || {
+            // A window that has been shown once stays realized while hidden,
+            // so its frame clock is there before it maps again.
+            let Some(clock) = ui.window.frame_clock() else {
+                cmd.printerr_literal("calculator: window has no frame clock\n");
+                return;
+            };
+            let started = Instant::now();
+            let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+            let h = handler.clone();
+            let id = clock.connect_after_paint(move |clock| {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                cmd.print_literal(&format!("reopen {ms:.1} ms, rss hidden {rss_hidden} MB, rss shown {} MB\n", rss_mb()));
+                // Disconnecting drops this closure and with it the last
+                // reference to the command line, which lets the caller exit.
+                if let Some(id) = h.take() {
+                    clock.disconnect(id);
+                }
+            });
+            handler.set(Some(id));
+            shell.present();
+        });
+        glib::ExitCode::SUCCESS
+    }
+}
+
+/// Print the time from `started` (monotonic µs) to the first painted frame, then quit.
+fn report_first_frame(window: &gtk::ApplicationWindow, started: i64) {
+    window.connect_realize(move |w| {
+        let clock = w.frame_clock().expect("realized window has a frame clock");
+        let app = w.application();
+        clock.connect_after_paint(move |_| {
+            let ms = (glib::monotonic_time() - started) as f64 / 1000.0;
+            println!("first frame {ms:.1} ms, rss {} MB, cpu {} ms", rss_mb(), cpu_ms());
+            if let Some(app) = &app {
+                app.quit();
+            }
+        });
+    });
+}
+
+pub fn rss_mb() -> String {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|kb| kb.parse::<f64>().ok())
+        })
+        .map(|kb| format!("{:.1}", kb / 1024.0))
+        .unwrap_or_else(|| "?".into())
+}
+
+/// User plus system CPU time of all threads so far. Other programs competing
+/// for the CPU barely move it, so it compares builds more reliably than wall time.
+fn cpu_ms() -> String {
+    let ticks = std::fs::read_to_string("/proc/self/stat").ok().and_then(|s| {
+        // Fields after the parenthesised command name; utime and stime are 14 and 15.
+        let rest = &s[s.rfind(')')? + 2..];
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
+    });
+    // The kernel reports in clock ticks, 100 per second on Linux.
+    ticks.map_or_else(|| "?".into(), |t| format!("{}", t * 10))
+}

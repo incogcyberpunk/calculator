@@ -1,5 +1,6 @@
 //! Everything GTK.
 
+pub mod app;
 pub mod keypad;
 pub mod result_view;
 pub mod screenshot;

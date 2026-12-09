@@ -63,3 +63,37 @@ Tested and rejected:
 
 The keypad accounts for most of the rest. Without it the first frame came in
 84 ms earlier, because 35 buttons each need their label laid out.
+
+## Reopening (task 5)
+
+Closing the window hides it and the process stays, so launching again only has
+to show the window. `scripts/lifecycle-check.sh` measures this against
+Hyprland:
+
+| | Time |
+|---|---|
+| `calculator` while the window is open or hidden, start to exit | 3.7–5.9 ms |
+| Inside the running process, request to first painted frame | 5.4–7.8 ms |
+| RSS while hidden | 58.6 MB |
+| RSS while shown | 59.0 MB |
+
+The window keeps almost all of its memory while hidden. The process returns it
+by exiting after 10 minutes hidden; Ctrl+Q exits at once.
+
+### Why there are two binaries
+
+The first version handed a second launch to the running instance through
+GApplication, which took 28–45 ms. Almost none of that was D-Bus: an empty C
+program that only links GTK takes 26.9 ms to start and exit, against 2.5 ms
+for one that links GIO alone. GTK pulls in 113 shared libraries, ICU's 33 MB
+data library among them, and runs their constructors before `main`.
+
+So `calculator` is a small launcher that links GIO and the math engine but not
+GTK. With no arguments it calls `org.freedesktop.Application.Activate` on
+`dev.incog.calculator`; if nobody owns that name it replaces itself with
+`calculator-app`, the GTK program, which sits next to it. `--eval` and
+`--help` are answered by the launcher without starting GTK. Every other flag
+goes to `calculator-app`.
+
+`CALCULATOR_TRACE=1 calculator` prints where a launch spent its time, and in
+`calculator-app` it logs each lifecycle step.

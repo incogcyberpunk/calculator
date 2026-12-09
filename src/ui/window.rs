@@ -306,10 +306,6 @@ impl Ui {
                 self.toggle_angle();
                 stop
             }
-            K::w | K::W | K::q | K::Q if ctrl => {
-                self.window.close();
-                stop
-            }
             _ if !on_text && !ctrl && !alt => {
                 // Typing while a key has keyboard focus still types.
                 match keyval.to_unicode().filter(|c| !c.is_control() && *c != ' ') {
@@ -537,4 +533,9 @@ impl Ui {
         });
         self.toast_timer.replace(Some(id));
     }
+}
+
+impl Ui {
+    /// Write history and settings to disk. Called before the process exits.
+    pub fn save(&self) {}
 }

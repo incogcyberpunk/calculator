@@ -6,7 +6,24 @@ rust-version = "1.92"
 license = "GPL-3.0-or-later"
 description = "A small, fast scientific and programmer calculator for Linux, in GTK 4"
 
+# The math, the session model and the lifecycle rules: no GTK.
+[lib]
+path = "src/lib.rs"
+
+# What you run. Links only GIO, so it starts in a few milliseconds: it hands a
+# launch to the running instance over D-Bus, or starts calculator-app.
+[[bin]]
+name = "calculator"
+path = "src/launcher.rs"
+
+# The GTK application.
+[[bin]]
+name = "calculator-app"
+path = "src/main.rs"
+
 [dependencies]
+gio = { version = "0.22", features = ["v2_80"] }
+glib = "0.22"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
 
