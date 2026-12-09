@@ -29,6 +29,18 @@ window.calculator.programmer {
   --accent: var(--peach);
 }
 
+/* The popup gets no border or rounding from the compositor, so it draws its
+   own; the keypad follows the window's lower corners. */
+window.calculator.popup {
+  border-radius: 15px;
+  border: 1px solid var(--surface0);
+  box-shadow: none;
+}
+
+window.calculator.popup .keypad {
+  border-radius: 18px 18px 14px 14px;
+}
+
 /* ---- header ---- */
 
 window.calculator .titlebar {
@@ -122,7 +134,8 @@ menubutton.pill:hover {
 }
 
 menubutton.flat-icon > button,
-windowcontrols > button {
+windowcontrols > button,
+button.close {
   background: none;
   border: none;
   box-shadow: none;
@@ -134,7 +147,8 @@ windowcontrols > button {
 }
 
 menubutton.flat-icon > button:hover,
-windowcontrols > button:hover {
+windowcontrols > button:hover,
+button.close:hover {
   background-color: var(--surface0);
   color: var(--text);
 }

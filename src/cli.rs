@@ -6,6 +6,7 @@ pub const HELP: &str = "\
 Usage: calculator [OPTION]
 
   (no option)             open the calculator, or bring back the running one
+  --popup                 open it as a popup under the bar; again to close it
   --eval EXPR             print the value of EXPR and exit
   --angle deg|rad         angle unit for --eval (default deg)
   --help                  show this help

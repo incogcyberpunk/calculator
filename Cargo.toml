@@ -27,6 +27,12 @@ glib = "0.22"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
 
+[features]
+default = ["popup"]
+# `--popup`: a layer-shell surface under the bar. Links libgtk4-layer-shell;
+# build with --no-default-features to drop it.
+popup = []
+
 [dev-dependencies]
 tempfile = "3"
 

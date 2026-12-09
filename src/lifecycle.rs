@@ -82,11 +82,82 @@ impl Lifecycle {
     }
 }
 
+/// What the window is: an ordinary app window, or a layer-shell popup
+/// anchored under the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Window,
+    Popup,
+}
+
+/// How you launched it: plain `calculator`, or `calculator --popup`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    Window,
+    Popup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Show this surface, building it if there is none yet.
+    Show(Surface),
+    Hide,
+    /// Throw the current surface away and show the other kind.
+    Rebuild(Surface),
+}
+
+/// What a launch does, given what is on screen. `--popup` toggles, so the
+/// same waybar click or keybind opens and closes it; a plain launch always
+/// brings up the window. Without layer shell (X11, GNOME), `--popup` works
+/// the same way on an ordinary window.
+pub fn decide(request: Request, current: Option<(Surface, bool)>, popup_supported: bool) -> Decision {
+    let target = match request {
+        Request::Popup if popup_supported => Surface::Popup,
+        _ => Surface::Window,
+    };
+    match current {
+        None => Decision::Show(target),
+        Some((s, visible)) if s == target => {
+            if request == Request::Popup && visible { Decision::Hide } else { Decision::Show(target) }
+        }
+        Some(_) => Decision::Rebuild(target),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const TEN: Duration = Duration::from_secs(600);
+
+    #[test]
+    fn popup_toggles() {
+        use Decision::*;
+        use Surface as S;
+        // Nothing built yet.
+        assert_eq!(decide(Request::Popup, None, true), Show(S::Popup));
+        assert_eq!(decide(Request::Window, None, true), Show(S::Window));
+        // --popup on a shown popup hides it; on a hidden one shows it.
+        assert_eq!(decide(Request::Popup, Some((S::Popup, true)), true), Hide);
+        assert_eq!(decide(Request::Popup, Some((S::Popup, false)), true), Show(S::Popup));
+        // A plain launch never hides: it brings the window up, replacing a popup.
+        assert_eq!(decide(Request::Window, Some((S::Window, true)), true), Show(S::Window));
+        assert_eq!(decide(Request::Window, Some((S::Popup, true)), true), Rebuild(S::Window));
+        assert_eq!(decide(Request::Window, Some((S::Popup, false)), true), Rebuild(S::Window));
+        // --popup while the window is up turns it into the popup.
+        assert_eq!(decide(Request::Popup, Some((S::Window, true)), true), Rebuild(S::Popup));
+        assert_eq!(decide(Request::Popup, Some((S::Window, false)), true), Rebuild(S::Popup));
+    }
+
+    #[test]
+    fn without_layer_shell_popup_means_the_window() {
+        use Decision::*;
+        use Surface as S;
+        assert_eq!(decide(Request::Popup, None, false), Show(S::Window));
+        assert_eq!(decide(Request::Popup, Some((S::Window, true)), false), Hide);
+        assert_eq!(decide(Request::Popup, Some((S::Window, false)), false), Show(S::Window));
+        assert_eq!(decide(Request::Window, Some((S::Window, true)), false), Show(S::Window));
+    }
 
     #[test]
     fn hide_arms_and_show_cancels() {

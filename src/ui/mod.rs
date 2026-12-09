@@ -3,6 +3,8 @@
 pub mod anim;
 pub mod app;
 pub mod keypad;
+#[cfg(feature = "popup")]
+pub mod layer;
 pub mod programmer;
 pub mod result_view;
 pub mod screenshot;

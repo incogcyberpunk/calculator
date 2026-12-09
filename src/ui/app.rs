@@ -10,7 +10,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use super::window::{Loaded, Ui};
-use crate::lifecycle::{self, Lifecycle, Timer};
+use crate::lifecycle::{self, Decision, Lifecycle, Request, Surface, Timer};
 use crate::session::Session;
 use crate::store::history;
 use crate::store::settings::{self, Settings, State};
@@ -101,6 +101,15 @@ impl Shell {
             }
         });
         app.add_action(&quit);
+        // `calculator --popup` activates this over D-Bus without loading GTK.
+        let popup = gio::SimpleAction::new("popup", None);
+        let weak = Rc::downgrade(&shell);
+        popup.connect_activate(move |_, _| {
+            if let Some(s) = weak.upgrade() {
+                s.open(Request::Popup);
+            }
+        });
+        app.add_action(&popup);
         app.set_accels_for_action("app.quit", &["<Control>q"]);
         app.set_accels_for_action("window.close", &["<Control>w"]);
         shell
@@ -112,10 +121,14 @@ impl Shell {
 
     /// The window, built on first use.
     fn ensure_ui(self: &Rc<Self>) -> Rc<Ui> {
-        if let Some(ui) = self.ui() {
-            return ui;
+        match self.ui() {
+            Some(ui) => ui,
+            None => self.build(self.load_session(), Surface::Window),
         }
-        let ui = Ui::new(&self.app, self.load_session(), self.persist);
+    }
+
+    fn build(self: &Rc<Self>, loaded: Loaded, surface: Surface) -> Rc<Ui> {
+        let ui = Ui::new(&self.app, loaded, self.persist, surface);
         let weak = Rc::downgrade(self);
         ui.window.connect_close_request(move |w| {
             w.set_visible(false);
@@ -162,9 +175,41 @@ impl Shell {
         Loaded { session, settings, state }
     }
 
-    /// Show the window, building it on first use.
+    /// Show the ordinary window, building it on first use.
     pub fn present(self: &Rc<Self>) -> Rc<Ui> {
-        let ui = self.ensure_ui();
+        self.open(Request::Window);
+        self.ensure_ui()
+    }
+
+    /// Handle a launch: show, hide or swap the surface as [`lifecycle::decide`] says.
+    pub fn open(self: &Rc<Self>, request: Request) {
+        let current = self.ui().map(|u| (u.surface, u.window.is_visible()));
+        match lifecycle::decide(request, current, popup_supported()) {
+            Decision::Hide => {
+                if let Some(ui) = self.ui() {
+                    ui.window.close();
+                }
+            }
+            Decision::Show(surface) => {
+                let ui = match self.ui() {
+                    Some(ui) => ui,
+                    None => self.build(self.load_session(), surface),
+                };
+                self.show(&ui);
+            }
+            Decision::Rebuild(surface) => {
+                let Some(old) = self.ui.take() else { return };
+                old.save();
+                // The new window exists before the old one goes, so the
+                // application never runs out of windows and quits.
+                let ui = self.build(old.take_loaded(), surface);
+                self.show(&ui);
+                old.window.destroy();
+            }
+        }
+    }
+
+    fn show(self: &Rc<Self>, ui: &Rc<Ui>) {
         if std::env::var_os("CALCULATOR_FRAMES").is_some() && ui.window.frame_clock().is_none() {
             // Development aid: print how many frames were painted each second.
             ui.window.connect_realize(|w| {
@@ -184,7 +229,6 @@ impl Shell {
         ui.window.present();
         let t = self.life.borrow_mut().shown();
         self.apply(t);
-        ui
     }
 
     fn on_hidden(self: &Rc<Self>) {
@@ -247,7 +291,7 @@ impl Shell {
             let ui = self.ensure_ui();
             report_first_frame(&ui.window, started);
         }
-        self.present();
+        self.open(if args.iter().any(|a| a == "--popup") { Request::Popup } else { Request::Window });
         glib::ExitCode::SUCCESS
     }
 
@@ -334,4 +378,18 @@ fn cpu_ms() -> String {
     });
     // The kernel reports in clock ticks, 100 per second on Linux.
     ticks.map_or_else(|| "?".into(), |t| format!("{}", t * 10))
+}
+
+/// Whether a layer-shell popup can be shown here: a Wayland compositor that
+/// implements wlr-layer-shell. X11 and GNOME fall back to the window.
+#[cfg(feature = "popup")]
+fn popup_supported() -> bool {
+    // Checked before is_supported(), which asserts on a non-Wayland display.
+    let wayland = gtk::gdk::Display::default().is_some_and(|d| d.type_().name().starts_with("GdkWayland"));
+    wayland && super::layer::is_supported()
+}
+
+#[cfg(not(feature = "popup"))]
+fn popup_supported() -> bool {
+    false
 }

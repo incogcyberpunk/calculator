@@ -12,6 +12,7 @@ use super::keypad::{self, Action, Key};
 use super::programmer::Panel;
 use super::result_view::{Kind, ResultView};
 use crate::engine::{Angle, Base, Value, Word};
+use crate::lifecycle::Surface;
 use crate::session::{Commit, Entry, Mode, Session, Show};
 use crate::store::history;
 use crate::store::settings::{self, Settings, State};
@@ -26,6 +27,8 @@ pub struct Loaded {
 
 pub struct Ui {
     pub window: gtk::ApplicationWindow,
+    /// An ordinary window, or the layer-shell popup.
+    pub surface: Surface,
     pub session: RefCell<Session>,
     pub text: gtk::Text,
     pub result: ResultView,
@@ -81,7 +84,7 @@ fn now() -> i64 {
 }
 
 impl Ui {
-    pub fn new(app: &gtk::Application, loaded: Loaded, persist: bool) -> Rc<Ui> {
+    pub fn new(app: &gtk::Application, loaded: Loaded, persist: bool, surface: Surface) -> Rc<Ui> {
         let Loaded { session, settings, state } = loaded;
         let window = gtk::ApplicationWindow::builder()
             .application(app)
@@ -91,6 +94,9 @@ impl Ui {
             .resizable(false)
             .build();
         window.add_css_class("calculator");
+        if surface == Surface::Popup {
+            make_popup(&window);
+        }
 
         // ---- header ----
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -133,10 +139,24 @@ impl Ui {
         menu.set_focus_on_click(false);
         menu.update_property(&[gtk::accessible::Property::Label("Settings")]);
         header.append(&menu);
-        header.append(&gtk::WindowControls::new(gtk::PackType::End));
         let handle = gtk::WindowHandle::new();
         handle.set_child(Some(&header));
-        window.set_titlebar(Some(&handle));
+        let popup = surface == Surface::Popup;
+        if popup {
+            // A layer surface is undecorated: GTK shows no titlebar and no
+            // window controls, so the header goes in the content with its own
+            // close button.
+            let close = gtk::Button::from_icon_name("window-close-symbolic");
+            close.add_css_class("close");
+            close.set_focus_on_click(false);
+            close.set_tooltip_text(Some("Close  Esc"));
+            close.update_property(&[gtk::accessible::Property::Label("Close")]);
+            close.set_action_name(Some("window.close"));
+            header.append(&close);
+        } else {
+            header.append(&gtk::WindowControls::new(gtk::PackType::End));
+            window.set_titlebar(Some(&handle));
+        }
 
         // ---- display ----
         let tape = gtk::ListBox::new();
@@ -204,12 +224,17 @@ impl Ui {
         grid.attach(&fn_stack, 0, 0, 3, 5);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        if popup {
+            root.append(&handle);
+        }
         root.append(&overlay);
         root.append(&grid);
         window.set_child(Some(&root));
 
+        let typed = session.input.clone();
         let ui = Rc::new(Ui {
             window,
+            surface,
             session: RefCell::new(session),
             text,
             result,
@@ -262,7 +287,23 @@ impl Ui {
         ui.show_angle();
         ui.rebuild_tape();
         ui.apply_mode();
+        // A rebuilt window carries on with what was typed.
+        if !typed.is_empty() {
+            ui.raw_edit.set(true);
+            ui.text.set_text(&typed);
+            ui.raw_edit.set(false);
+            ui.text.set_position(-1);
+        }
         ui
+    }
+
+    /// Hand the session, settings and state to a replacement window.
+    pub fn take_loaded(&self) -> Loaded {
+        Loaded {
+            session: std::mem::take(&mut *self.session.borrow_mut()),
+            settings: self.settings.borrow().clone(),
+            state: self.saved_state.borrow().clone(),
+        }
     }
 
     fn connect(self: &Rc<Self>) {
@@ -386,6 +427,9 @@ impl Ui {
                 ui.text.grab_focus();
             }
         });
+        if std::env::var_os("CALCULATOR_TRACE").is_some() {
+            self.window.connect_is_active_notify(|w| eprintln!("window active: {}", w.is_active()));
+        }
     }
 
     fn key(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
@@ -1069,3 +1113,15 @@ impl Ui {
         }
     }
 }
+
+/// Turn the window into a layer-shell surface pinned to the top-right corner,
+/// under the bar. It takes keyboard focus when shown or clicked and lets it go
+/// when you click elsewhere, so it can stay open beside your work.
+#[cfg(feature = "popup")]
+fn make_popup(window: &gtk::ApplicationWindow) {
+    super::layer::make_popup(window, 6);
+    window.add_css_class("popup");
+}
+
+#[cfg(not(feature = "popup"))]
+fn make_popup(_: &gtk::ApplicationWindow) {}
