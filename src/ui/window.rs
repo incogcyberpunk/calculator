@@ -30,6 +30,9 @@ pub struct Ui {
     pub text: gtk::Text,
     pub result: ResultView,
     pub tape: gtk::ListBox,
+    /// Moves the whole tape up as a new row arrives.
+    tape_shift: super::anim::Shift,
+    tape_anim: RefCell<super::anim::Handle>,
     pub tape_scroll: gtk::ScrolledWindow,
     pub angle: gtk::Button,
     pub menu: gtk::MenuButton,
@@ -139,13 +142,14 @@ impl Ui {
         let tape = gtk::ListBox::new();
         tape.add_css_class("tape");
         tape.set_selection_mode(gtk::SelectionMode::None);
-        tape.set_valign(gtk::Align::End);
+        let tape_shift = super::anim::Shift::new(&tape);
+        tape_shift.set_valign(gtk::Align::End);
         let tape_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             // Scrolls with the wheel or touchpad; a scrollbar on a ledger is noise.
             .vscrollbar_policy(gtk::PolicyType::External)
             .vexpand(true)
-            .child(&tape)
+            .child(&tape_shift)
             .build();
         tape_scroll.add_css_class("tape-scroll");
         // Rows scrolling up fade out under the header instead of being cut.
@@ -210,6 +214,8 @@ impl Ui {
             text,
             result,
             tape,
+            tape_shift,
+            tape_anim: RefCell::new(Default::default()),
             tape_scroll,
             angle,
             menu,
@@ -275,6 +281,9 @@ impl Ui {
                 return;
             }
             let current = t.text();
+            if inserted.chars().count() == 1 {
+                ui.flash_char(&crate::session::clean_insert(inserted));
+            }
             let cleaned = if ui.allow_continue.get() {
                 ui.session.borrow_mut().prepare_insert(&current, inserted)
             } else {
@@ -395,6 +404,7 @@ impl Ui {
                 glib::Propagation::Proceed
             }
             K::Return | K::KP_Enter | K::ISO_Enter | K::equal | K::KP_Equal if !ctrl && !alt => {
+                self.flash(Action::Equals);
                 self.commit();
                 stop
             }
@@ -420,6 +430,7 @@ impl Ui {
                 stop
             }
             K::BackSpace if !alt => {
+                self.flash(Action::Backspace);
                 self.action(Action::Backspace);
                 stop
             }
@@ -550,6 +561,7 @@ impl Ui {
     }
 
     pub fn commit(&self) {
+        let t0 = glib::monotonic_time();
         let outcome = self.session.borrow_mut().commit(now());
         match outcome {
             Commit::Done | Commit::Repeated => {
@@ -567,6 +579,9 @@ impl Ui {
                 self.text.announce(&e.message(), gtk::AccessibleAnnouncementPriority::High);
             }
             Commit::Nothing => {}
+        }
+        if std::env::var_os("CALCULATOR_TRACE").is_some() {
+            eprintln!("commit handled in {:.1} ms", (glib::monotonic_time() - t0) as f64 / 1000.0);
         }
     }
 
@@ -605,9 +620,22 @@ impl Ui {
         row
     }
 
+    /// Add a row at the bottom. The tape is drawn one row lower and glides
+    /// up into place, so the expression appears to rise out of the input
+    /// line into the tape, and older rows move up with it.
     fn append_tape(&self, e: &Entry) {
-        self.tape.append(&Self::tape_row(e));
+        let row = Self::tape_row(e);
+        self.tape.append(&row);
         self.scroll_tape_to_end();
+        let (_, h, _, _) = row.measure(gtk::Orientation::Vertical, self.tape.width().max(1));
+        let shift = self.tape_shift.clone();
+        self.tape_anim.borrow().cancel();
+        shift.set_offset(h as f64);
+        let h = h as f64;
+        let handle = super::anim::run(&self.tape_shift, std::time::Duration::from_millis(260), "tape", move |p| {
+            shift.set_offset(h * (1.0 - crate::motion::ease_out_expo(p)));
+        });
+        self.tape_anim.replace(handle);
     }
 
     /// Scroll to the newest row once the next frame has laid it out. Setting
@@ -1007,4 +1035,37 @@ fn setting_row(title: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
     row.append(&t);
     row.append(control);
     row
+}
+
+/// Typing on the keyboard presses the matching on-screen key for a moment,
+/// so you see what went in and learn where things are.
+impl Ui {
+    fn flash_key(&self, button: &gtk::Button) {
+        if !button.is_sensitive() || !button.is_drawable() {
+            return;
+        }
+        button.add_css_class("flash");
+        let b = button.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(110), move || b.remove_css_class("flash"));
+    }
+
+    pub fn flash(&self, action: Action) {
+        let keys = self.keys.borrow();
+        if let Some(k) = keys.iter().find(|k| k.action() == action) {
+            self.flash_key(&k.button);
+        }
+    }
+
+    fn flash_char(&self, typed: &str) {
+        let hex = self.is_programmer();
+        let keys = self.keys.borrow();
+        let prog = self.prog_keys.borrow();
+        let hit = keys.iter().chain(prog.iter()).find(|k| match k.action() {
+            Action::Insert(t) => t == typed || (hex && t.len() == 1 && t.eq_ignore_ascii_case(typed)),
+            _ => false,
+        });
+        if let Some(k) = hit {
+            self.flash_key(&k.button);
+        }
+    }
 }

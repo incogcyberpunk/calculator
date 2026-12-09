@@ -165,6 +165,22 @@ impl Shell {
     /// Show the window, building it on first use.
     pub fn present(self: &Rc<Self>) -> Rc<Ui> {
         let ui = self.ensure_ui();
+        if std::env::var_os("CALCULATOR_FRAMES").is_some() && ui.window.frame_clock().is_none() {
+            // Development aid: print how many frames were painted each second.
+            ui.window.connect_realize(|w| {
+                let Some(clock) = w.frame_clock() else { return };
+                let count = Rc::new(Cell::new(0u32));
+                let c = count.clone();
+                clock.connect_after_paint(move |_| c.set(c.get() + 1));
+                glib::timeout_add_seconds_local(1, move || {
+                    let n = count.replace(0);
+                    if n > 0 {
+                        eprintln!("frames: {n}/s");
+                    }
+                    glib::ControlFlow::Continue
+                });
+            });
+        }
         ui.window.present();
         let t = self.life.borrow_mut().shown();
         self.apply(t);

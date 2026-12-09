@@ -97,3 +97,33 @@ goes to `calculator-app`.
 
 `CALCULATOR_TRACE=1 calculator` prints where a launch spent its time, and in
 `calculator-app` it logs each lifecycle step.
+
+## Animation (task 9)
+
+Every animation is a frame-clock tick callback that removes itself when it
+ends. `CALCULATOR_TRACE=1` prints each one with its frame count and the gaps
+between frames; the screenshot run checks that none is left running.
+`scripts/idle-check.sh` types a few calculations through Hyprland and then
+measures the process's CPU time while nothing happens:
+
+| | Result |
+|---|---|
+| CPU over 5 s idle, after typing, results, a repeat and an error | 0 ticks (under 10 ms) |
+| Animations that run with reduce motion on | 0 |
+| Frame gaps during typing, after the first two results | 16.7 ms (60 fps) |
+| Frame gaps during the first two results after a start | some 33 ms |
+| Commit handler, Enter to animation start | 4.6–5.6 ms |
+
+The first results after a start pay for glyphs and styles that are not cached
+yet, which costs a frame or two. Later ones run at the display's 60 Hz.
+Cairo and GL dropped the same frames in a comparison run (worst gap 50–67 ms
+for both, all in the first frame of an animation), so the app stays on cairo
+for its faster start and smaller footprint.
+
+### The blinking caret
+
+The first idle measurement found the window repainting 60 times a second for
+10 seconds after every key press, about 3% CPU. GTK 4 fades the text caret in
+and out on the frame clock rather than toggling it. The app turns blinking off
+for its own process (`gtk-cursor-blink`), and the solid caret costs nothing.
+Idle frames dropped from 60 per second to none.

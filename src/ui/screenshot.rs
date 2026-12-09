@@ -17,6 +17,15 @@ use crate::session::Mode;
 /// with its own surface, such as a popover, or `None` for the window.
 pub type Step = (&'static str, Box<dyn Fn(&Ui) -> Option<gtk::Widget>>);
 
+/// How long a step waits before its capture: long enough for every
+/// animation to finish, except in the `mid-` steps, which catch one in flight.
+const SETTLE_MS: u64 = 450;
+
+fn delay(name: &str) -> u64 {
+    // `20-mid-roll@110` captures 110 ms after the step.
+    name.split_once('@').and_then(|(_, ms)| ms.parse().ok()).unwrap_or(SETTLE_MS)
+}
+
 fn typed(ui: &Ui, s: &str) {
     ui.insert(s);
 }
@@ -198,6 +207,30 @@ pub fn default_steps() -> Vec<Step> {
                 None
             }),
         ),
+        (
+            "19-mid-land@70",
+            Box::new(|ui| {
+                ui.action(Action::Clear);
+                typed(ui, "128*1.075");
+                ui.commit();
+                None
+            }),
+        ),
+        (
+            "20-mid-roll@120",
+            Box::new(|ui| {
+                ui.commit();
+                None
+            }),
+        ),
+        (
+            "21-mid-shake@60",
+            Box::new(|ui| {
+                typed(ui, "√(−4)");
+                ui.commit();
+                None
+            }),
+        ),
     ]
 }
 
@@ -234,13 +267,21 @@ pub fn run(ui: Rc<Ui>, dir: PathBuf, steps: Vec<Step>) {
 
 fn next(ui: Rc<Ui>, dir: PathBuf, steps: Rc<Vec<Step>>, i: usize) {
     let Some((name, step)) = steps.get(i) else {
-        ui.window.application().inspect(|a| a.quit());
+        // After a pause longer than any animation, none should still be
+        // running; one that is would keep the CPU busy for good.
+        glib::timeout_add_local_once(Duration::from_millis(600), move || {
+            match super::anim::running() {
+                0 => println!("animations: all finished"),
+                n => eprintln!("calculator: {n} animations still running after the last step"),
+            }
+            ui.window.application().inspect(|a| a.quit());
+        });
         return;
     };
     let target = step(&ui).unwrap_or_else(|| ui.window.clone().upcast());
-    let name = *name;
-    // Long enough for layout and any transition to finish.
-    glib::timeout_add_local_once(Duration::from_millis(450), move || {
+    let wait = delay(name);
+    let name = name.split('@').next().unwrap_or(name).to_string();
+    glib::timeout_add_local_once(Duration::from_millis(wait), move || {
         let path = dir.join(format!("{name}.png"));
         match capture(&target, &path) {
             Ok(()) => println!("{}", path.display()),

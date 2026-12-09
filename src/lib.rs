@@ -5,6 +5,7 @@
 pub mod cli;
 pub mod engine;
 pub mod lifecycle;
+pub mod motion;
 pub mod session;
 pub mod store;
 

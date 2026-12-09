@@ -1,5 +1,6 @@
 //! Everything GTK.
 
+pub mod anim;
 pub mod app;
 pub mod keypad;
 pub mod programmer;
@@ -16,6 +17,10 @@ use gtk::{gdk, glib};
 pub fn load_css() {
     let display = gdk::Display::default().expect("no display");
     let settings = gtk::Settings::for_display(&display);
+    // GTK 4 fades the text caret in and out on the frame clock, repainting the
+    // window 60 times a second for 10 seconds after every key press. A solid
+    // caret costs nothing while you are not typing.
+    settings.set_gtk_cursor_blink(false);
     // GTK 4.20 replaced prefer-dark-theme with an interface colour scheme.
     if settings.find_property("gtk-interface-color-scheme").is_some()
         && let Some(class) = glib::Type::from_name("GtkInterfaceColorScheme").and_then(glib::EnumClass::with_type)

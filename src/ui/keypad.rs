@@ -160,6 +160,11 @@ impl Key {
         self.button.set_tooltip_text(f.hint);
     }
 
+    /// What pressing the key does right now.
+    pub fn action(&self) -> Action {
+        self.current.get().action
+    }
+
     pub fn set_second(&self, second: bool) {
         if let Some(s) = self.def.second {
             self.show(if second { s } else { self.def.face });

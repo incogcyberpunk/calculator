@@ -57,6 +57,7 @@ window.calculator .titlebar {
   color: var(--overlay2);
   font-size: 13px;
   font-weight: 600;
+  transition: background-color 180ms ease-out, color 180ms ease-out;
 }
 
 .modes > button:hover {
@@ -267,12 +268,14 @@ button.base-row .tag {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.04em;
+  transition: color 180ms ease-out;
 }
 
 button.base-row .value {
   color: var(--subtext0);
   font-size: 15px;
   font-feature-settings: "tnum";
+  transition: color 180ms ease-out;
 }
 
 button.base-row.current .tag {
@@ -302,6 +305,7 @@ button.bit {
   color: var(--overlay1);
   font-size: 15px;
   font-feature-settings: "tnum";
+  transition: color 160ms ease-out, background-color 120ms ease-out;
 }
 
 button.bit:hover {
@@ -373,6 +377,23 @@ button.key:hover {
 
 button.key:active {
   background-color: var(--surface2);
+}
+
+/* Press: dip quickly; release: spring back past full size and settle.
+   GTK skips all of this when animations are off. */
+button.key {
+  transition: background-color 160ms ease-out, color 220ms ease-out,
+    transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+button.key:active,
+button.key.flash {
+  transform: scale(0.94);
+  transition: background-color 40ms ease-out, color 220ms ease-out, transform 70ms ease-out;
+}
+
+button.key.flash {
+  background-color: var(--surface1);
 }
 
 button.key:focus-visible {

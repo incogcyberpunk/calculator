@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use calculator::{APP_ID, T0_ENV, cli, engine, lifecycle, session, store};
+use calculator::{APP_ID, T0_ENV, cli, engine, lifecycle, motion, session, store};
 
 mod ui;
 
