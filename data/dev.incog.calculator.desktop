@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+GenericName=Calculator
+Comment=Scientific and programmer calculator
+Exec=calculator
+Icon=accessories-calculator
+Terminal=false
+Categories=Utility;Calculator;
+Keywords=math;scientific;programmer;hex;binary;
+StartupNotify=true
+StartupWMClass=dev.incog.calculator
+Actions=popup;
+
+[Desktop Action popup]
+Name=Open as a popup
+Exec=calculator --popup
