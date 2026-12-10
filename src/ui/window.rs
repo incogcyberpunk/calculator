@@ -655,6 +655,18 @@ impl Ui {
         value.set_xalign(1.0);
         let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         row_box.append(&expr);
+        // Programmer results name their base, so `DEAD 0000` still reads
+        // right after switching base or mode.
+        if e.mode == Mode::Programmer {
+            let tag = gtk::Label::new(Some(match e.base {
+                Base::Hex => "HEX",
+                Base::Dec => "DEC",
+                Base::Oct => "OCT",
+                Base::Bin => "BIN",
+            }));
+            tag.add_css_class("tag");
+            row_box.append(&tag);
+        }
         row_box.append(&value);
         let row = gtk::ListBoxRow::new();
         row.set_child(Some(&row_box));

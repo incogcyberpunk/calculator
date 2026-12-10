@@ -29,6 +29,14 @@ window.calculator.programmer {
   --accent: var(--peach);
 }
 
+/* GTK's default theme paints an unfocused window's buttons with a grey
+   background-image, which would cover every colour below when you click
+   away. Every button here draws its own background. */
+window.calculator button,
+popover.settings-popover button {
+  background-image: none;
+}
+
 /* The popup gets no border or rounding from the compositor, so it draws its
    own; the keypad follows the window's lower corners. */
 window.calculator.popup {
@@ -204,6 +212,13 @@ list.tape .value {
   font-feature-settings: "tnum";
 }
 
+list.tape .tag {
+  color: var(--overlay1);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
 scrollbar slider {
   background-color: var(--surface1);
   min-width: 4px;
@@ -354,6 +369,7 @@ button.bit:disabled {
   color: var(--text);
   font-size: 13px;
   font-weight: 600;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.35);
   opacity: 0;
   transition: opacity 200ms ease-out;
 }
