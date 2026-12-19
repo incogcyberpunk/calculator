@@ -26,7 +26,8 @@ operator right after a result continues from it.
 
 Past calculations scroll up above the input like a paper tape. Click a row to
 insert its result, or press Up and Down to bring back its expression. The last
-200 are saved; the number is a setting.
+200 are saved; the number is a setting. Ctrl+L clears the tape and keeps the
+history.
 
 Programmer mode (Ctrl+M) works on 8, 16, 32 or 64-bit integers, signed or
 unsigned. It shows the value in hex, decimal, octal and binary at once, or as a
@@ -78,7 +79,8 @@ a window. Add `--angle rad` for radians.
 | `Up` `Down` | earlier expressions | `Ctrl+C` | copy the result |
 | `Ctrl+M` | scientific / programmer | `Ctrl+D` | degrees / radians |
 | `Alt+H` `D` `O` `B` | base, in programmer mode | `Ctrl+B` | bit grid |
-| `Ctrl+,` | settings | `Ctrl+W` / `Ctrl+Q` | hide / quit |
+| `Ctrl+L` | clear the tape, keep the history | `Ctrl+,` | settings |
+| `Ctrl+W` / `Ctrl+Q` | hide / quit | | |
 
 Typing on the keyboard briefly presses the matching key on screen.
 

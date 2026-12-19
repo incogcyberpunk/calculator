@@ -344,7 +344,9 @@ impl Ui {
             let Some(ui) = weak.upgrade() else { return };
             let text = {
                 let s = ui.session.borrow();
-                s.history.get(row.index() as usize).and_then(|e| s.insertable(e))
+                // The tape shows the newest rows of the history, all or (after Ctrl+L) some.
+                let first = s.history.len().saturating_sub(ui.tape_len());
+                s.history.get(first + row.index() as usize).and_then(|e| s.insertable(e))
             };
             if let Some(text) = text {
                 ui.insert_value(&text);
@@ -472,6 +474,11 @@ impl Ui {
             }
             K::BackSpace if ctrl => {
                 self.action(Action::Clear);
+                stop
+            }
+            // Like a terminal's Ctrl+L: an empty tape, the history kept for Up/Down.
+            K::l | K::L if ctrl => {
+                self.tape.remove_all();
                 stop
             }
             K::BackSpace if !alt => {
@@ -712,14 +719,18 @@ impl Ui {
         self.tape_scroll.queue_allocate();
     }
 
-    /// Drop rows the history limit already dropped from the model.
-    fn sync_tape_len(&self) {
-        let want = self.session.borrow().history.len() as i32;
+    fn tape_len(&self) -> usize {
         let mut have = 0;
         while self.tape.row_at_index(have).is_some() {
             have += 1;
         }
-        for _ in want..have {
+        have as usize
+    }
+
+    /// Drop rows the history limit already dropped from the model.
+    fn sync_tape_len(&self) {
+        let want = self.session.borrow().history.len();
+        for _ in want..self.tape_len() {
             if let Some(first) = self.tape.row_at_index(0) {
                 self.tape.remove(&first);
             }
