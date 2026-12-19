@@ -2,6 +2,7 @@
 
 pub mod anim;
 pub mod app;
+pub mod history;
 pub mod keypad;
 #[cfg(feature = "popup")]
 pub mod layer;

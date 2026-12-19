@@ -29,6 +29,11 @@ insert its result, or press Up and Down to bring back its expression. The last
 200 are saved; the number is a setting. Ctrl+L clears the tape and keeps the
 history.
 
+The whole history, grouped by day and searchable, sits beside the calculator
+when the window is at least 760 pixels wide, as it is in a tile. The clock
+button in the header opens the same list as a popover at any width. Ctrl+H
+hides or shows the side panel, or opens the popover in a narrower window.
+
 Programmer mode (Ctrl+M) works on 8, 16, 32 or 64-bit integers, signed or
 unsigned. It shows the value in hex, decimal, octal and binary at once, or as a
 grid of bits you can click. It has AND, OR, XOR, NOT, shifts and mod, and keys
@@ -79,8 +84,8 @@ a window. Add `--angle rad` for radians.
 | `Up` `Down` | earlier expressions | `Ctrl+C` | copy the result |
 | `Ctrl+M` | scientific / programmer | `Ctrl+D` | degrees / radians |
 | `Alt+H` `D` `O` `B` | base, in programmer mode | `Ctrl+B` | bit grid |
-| `Ctrl+L` | clear the tape, keep the history | `Ctrl+,` | settings |
-| `Ctrl+W` / `Ctrl+Q` | hide / quit | | |
+| `Ctrl+L` | clear the tape, keep the history | `Ctrl+H` | history panel or popover |
+| `Ctrl+,` | settings | `Ctrl+W` / `Ctrl+Q` | hide / quit |
 
 Typing on the keyboard briefly presses the matching key on screen.
 

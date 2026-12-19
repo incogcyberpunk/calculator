@@ -650,3 +650,71 @@ popover.settings-popover > arrow {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* ---- history: side panel (wide windows) and popover ---- */
+
+.history-side {
+  background-color: var(--mantle);
+  border-left: 1px solid var(--surface0);
+}
+
+.history-side .history-box {
+  min-width: 320px;
+  padding: 14px 12px 12px 12px;
+}
+
+popover.history-popover .history-box {
+  min-width: 340px;
+  min-height: 420px;
+  padding: 4px;
+}
+
+entry.history-search {
+  background-color: var(--surface0);
+  border: none;
+  box-shadow: none;
+  border-radius: 8px;
+  min-height: 32px;
+  color: var(--text);
+}
+
+entry.history-search:focus-within {
+  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: -2px;
+}
+
+list.history {
+  background: none;
+}
+
+list.history > row .history-day {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 10px 0 2px 0;
+}
+
+list.history > row:first-child .history-day {
+  padding-top: 2px;
+}
+
+list.history .history-time {
+  color: var(--overlay1);
+  font-size: 12px;
+  font-feature-settings: "tnum";
+  min-width: 40px;
+}
+
+list.history .expr,
+list.history .value {
+  font-size: 14px;
+}
+
+list.history .value {
+  color: var(--text);
+}
+
+.history-empty {
+  color: var(--overlay1);
+  padding: 24px;
+}

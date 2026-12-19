@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
+use super::history::HistoryList;
 use super::keypad::{self, Action, Key};
 use super::programmer::Panel;
 use super::result_view::{Kind, ResultView};
@@ -39,6 +40,16 @@ pub struct Ui {
     pub tape_scroll: gtk::ScrolledWindow,
     pub angle: gtk::Button,
     pub menu: gtk::MenuButton,
+    /// Opens the history popover.
+    history_button: gtk::MenuButton,
+    history_popover: RefCell<Option<Rc<HistoryList>>>,
+    /// The history panel beside the calculator, in wide windows.
+    side: gtk::Revealer,
+    side_list: RefCell<Option<Rc<HistoryList>>>,
+    /// The window is wide enough for the side panel.
+    wide: Cell<bool>,
+    /// Ctrl+H hid the side panel; it stays hidden until Ctrl+H again.
+    side_hidden: Cell<bool>,
     sci_button: gtk::ToggleButton,
     prog_button: gtk::ToggleButton,
     /// Programmer word size and signedness, as a pill like `i64`.
@@ -78,6 +89,9 @@ pub struct Ui {
     /// This Ui, for timers started from `&self` methods.
     me: RefCell<std::rc::Weak<Ui>>,
 }
+
+/// Below this width the window has no room for the history side panel.
+const SIDE_MIN_WIDTH: i32 = 760;
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -133,6 +147,13 @@ impl Ui {
         bits_button.set_tooltip_text(Some("Show the bits  Ctrl+B"));
         bits_button.set_visible(false);
         header.append(&bits_button);
+        let history_button = gtk::MenuButton::new();
+        history_button.set_icon_name("document-open-recent-symbolic");
+        history_button.add_css_class("flat-icon");
+        history_button.set_tooltip_text(Some("History  Ctrl+H"));
+        history_button.set_focus_on_click(false);
+        history_button.update_property(&[gtk::accessible::Property::Label("History")]);
+        header.append(&history_button);
         let menu = gtk::MenuButton::new();
         menu.set_icon_name("open-menu-symbolic");
         menu.add_css_class("flat-icon");
@@ -230,7 +251,15 @@ impl Ui {
         }
         root.append(&overlay);
         root.append(&grid);
-        window.set_child(Some(&root));
+        root.set_hexpand(true);
+        let side = gtk::Revealer::new();
+        side.set_transition_type(gtk::RevealerTransitionType::SlideLeft);
+        side.set_transition_duration(220);
+        side.add_css_class("history-side");
+        let outer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        outer.append(&root);
+        outer.append(&side);
+        window.set_child(Some(&outer));
 
         let typed = session.input.clone();
         let ui = Rc::new(Ui {
@@ -245,6 +274,12 @@ impl Ui {
             tape_scroll,
             angle,
             menu,
+            history_button,
+            history_popover: RefCell::new(None),
+            side,
+            side_list: RefCell::new(None),
+            wide: Cell::new(false),
+            side_hidden: Cell::new(false),
             sci_button: sci,
             prog_button: prog,
             word_button,
@@ -394,6 +429,54 @@ impl Ui {
                 menu.set_popover(Some(&super::settings::build(&ui)));
             }
         });
+        // The history popover is built the first time it opens, and refilled
+        // with an empty search every time.
+        let weak = Rc::downgrade(self);
+        self.history_button.set_create_popup_func(move |button| {
+            let Some(ui) = weak.upgrade() else { return };
+            if button.popover().is_none() {
+                let popover = gtk::Popover::new();
+                popover.add_css_class("settings-popover");
+                popover.add_css_class("history-popover");
+                let pop = popover.downgrade();
+                let list = HistoryList::new(&ui, move || {
+                    if let Some(p) = pop.upgrade() {
+                        p.popdown();
+                    }
+                });
+                popover.set_child(Some(&list.root));
+                ui.history_popover.replace(Some(list));
+                button.set_popover(Some(&popover));
+            }
+            if let Some(list) = &*ui.history_popover.borrow() {
+                list.search.set_text("");
+                list.fill(&ui);
+                list.search.grab_focus();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.history_button.connect_active_notify(move |m| {
+            if !m.is_active()
+                && let Some(ui) = weak.upgrade()
+            {
+                ui.text.grab_focus_without_selecting();
+            }
+        });
+
+        // The side panel follows the window's real width, which is the
+        // surface's: a tiling WM resizes that and leaves default-width alone.
+        let weak = Rc::downgrade(self);
+        self.window.connect_realize(move |w| {
+            let Some(surface) = w.surface() else { return };
+            let weak = weak.clone();
+            surface.connect_width_notify(move |surface| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.wide.set(ui.surface == Surface::Window && surface.width() >= SIDE_MIN_WIDTH);
+                    ui.update_side();
+                }
+            });
+        });
+
         // Give the keyboard back to the input when the popover closes.
         let weak = Rc::downgrade(self);
         self.menu.connect_active_notify(move |m| {
@@ -439,10 +522,19 @@ impl Ui {
         use gdk::Key as K;
         // Keys belong to a popover while one is open.
         let open = |m: &gtk::MenuButton| m.popover().is_some_and(|p| p.is_visible());
-        if open(&self.menu) || open(&self.word_button) {
+        if open(&self.menu) || open(&self.word_button) || open(&self.history_button) {
             return glib::Propagation::Proceed;
         }
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        // Keys belong to the side panel while it has focus; Escape leaves it.
+        let in_side = gtk::prelude::GtkWindowExt::focus(&self.window).is_some_and(|w| w.is_ancestor(&self.side));
+        if in_side && !(ctrl && matches!(keyval, gdk::Key::h | gdk::Key::H)) {
+            if keyval == gdk::Key::Escape {
+                self.text.grab_focus_without_selecting();
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
         let alt = state.contains(gdk::ModifierType::ALT_MASK);
         let on_text = self.text.has_focus();
         let stop = glib::Propagation::Stop;
@@ -479,6 +571,12 @@ impl Ui {
             // Like a terminal's Ctrl+L: an empty tape, the history kept for Up/Down.
             K::l | K::L if ctrl => {
                 self.tape.remove_all();
+                stop
+            }
+            K::h | K::H if ctrl => {
+                if let Some(me) = self.me.borrow().upgrade() {
+                    me.toggle_history();
+                }
                 stop
             }
             K::BackSpace if !alt => {
@@ -589,7 +687,7 @@ impl Ui {
 
     /// Insert a value from the tape. A negative value next to a number is
     /// wrapped in parentheses so it multiplies rather than subtracts.
-    fn insert_value(&self, raw: &str) {
+    pub(super) fn insert_value(&self, raw: &str) {
         let text = self.text.text();
         let cursor = self.text.position() as usize;
         let prev = text.chars().nth(cursor.wrapping_sub(1));
@@ -624,6 +722,7 @@ impl Ui {
                     self.text.announce(&format!("equals {}", e.display), gtk::AccessibleAnnouncementPriority::Medium);
                 }
                 self.sync_tape_len();
+                self.refresh_history();
                 self.schedule_save();
             }
             Commit::Failed(e) => {
@@ -652,7 +751,7 @@ impl Ui {
         }
     }
 
-    fn tape_row(e: &Entry) -> gtk::ListBoxRow {
+    pub(super) fn tape_row(e: &Entry) -> gtk::ListBoxRow {
         let expr = gtk::Label::new(Some(&e.expr));
         expr.add_css_class("expr");
         expr.set_xalign(0.0);
@@ -783,6 +882,7 @@ impl Ui {
         if now.history_limit != before.history_limit {
             self.session.borrow_mut().set_history_limit(now.history_limit);
             self.sync_tape_len();
+            self.refresh_history();
             self.schedule_save();
         }
         // The start-up angle is only for the next start; this session keeps
@@ -806,9 +906,48 @@ impl Ui {
         }
     }
 
+    /// Show the side panel when the window is wide and Ctrl+H has not hidden it.
+    fn update_side(self: &Rc<Self>) {
+        let show = self.wide.get() && !self.side_hidden.get();
+        if show && self.side_list.borrow().is_none() {
+            let list = HistoryList::new(self, || {});
+            self.side.set_child(Some(&list.root));
+            self.side_list.replace(Some(list));
+        } else if show && !self.side.reveals_child() {
+            self.refresh_history();
+        }
+        self.side.set_reveal_child(show);
+    }
+
+    /// Ctrl+H: in a wide window, show or hide the side panel; otherwise
+    /// open the history popover.
+    fn toggle_history(self: &Rc<Self>) {
+        if self.wide.get() {
+            self.side_hidden.set(!self.side_hidden.get());
+            self.update_side();
+        } else {
+            self.history_button.popup();
+        }
+    }
+
+    /// Bring whichever history lists are on screen up to date.
+    fn refresh_history(&self) {
+        if self.side.reveals_child()
+            && let Some(list) = &*self.side_list.borrow()
+        {
+            list.fill(self);
+        }
+        if self.history_button.popover().is_some_and(|p| p.is_visible())
+            && let Some(list) = &*self.history_popover.borrow()
+        {
+            list.fill(self);
+        }
+    }
+
     pub fn clear_history(&self) -> usize {
         let n = self.session.borrow_mut().clear_history();
         self.tape.remove_all();
+        self.refresh_history();
         self.save();
         n
     }
