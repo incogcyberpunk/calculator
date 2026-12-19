@@ -91,7 +91,8 @@ impl Ui {
             .title("Calculator")
             .default_width(440)
             .default_height(620)
-            .resizable(false)
+            // Resizable: a fixed size (min = max) makes tiling WMs float the window.
+            .resizable(true)
             .build();
         window.add_css_class("calculator");
         if surface == Surface::Popup {

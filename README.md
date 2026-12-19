@@ -84,7 +84,7 @@ Typing on the keyboard briefly presses the matching key on screen.
 
 ## Hyprland and waybar
 
-Hyprland tiles new windows, which stretches the calculator. To float it, add
+Hyprland tiles the calculator like any other window. To float it instead, add
 this to `~/.config/hypr/conf/windowrule.lua`:
 
 ```lua
